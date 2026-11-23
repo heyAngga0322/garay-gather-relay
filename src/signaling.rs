@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_ROOM_ID_LENGTH: usize = 64;
 pub const MAX_WS_MESSAGE_SIZE: usize = 64 * 1024;
+pub const MAX_CHAT_MESSAGE_LENGTH: usize = 1000;
+pub const MAX_CHAT_HISTORY: usize = 100;
 
 pub fn validate_room_id(room_id: &str) -> Result<(), String> {
     let trimmed = room_id.trim();
@@ -74,6 +76,15 @@ pub struct SignalMessage {
     pub candidate: Option<CandidateMessage>,
     #[serde(default)]
     pub participants: Vec<ParticipantState>,
+    // Chat fields
+    #[serde(default)]
+    pub chat_message: String,
+    #[serde(default)]
+    pub chat_timestamp: u64,
+    #[serde(default)]
+    pub chat_sender: String,
+    #[serde(default)]
+    pub chat_sender_role: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -86,11 +97,35 @@ pub struct CandidateMessage {
     pub sdp_mline_index: Option<u16>,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ChatMessage {
+    pub id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub sender_role: String,
+    pub content: String,
+    pub timestamp: u64,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RoomQuery {
     pub room: Option<String>,
     pub ticket: Option<String>,
     pub display_name: Option<String>,
+}
+
+pub fn validate_chat_message(message: &str) -> Result<(), String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("Chat message cannot be empty.".to_owned());
+    }
+    if trimmed.len() > MAX_CHAT_MESSAGE_LENGTH {
+        return Err(format!(
+            "Chat message must be {} characters or fewer.",
+            MAX_CHAT_MESSAGE_LENGTH
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

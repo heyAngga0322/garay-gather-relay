@@ -5,7 +5,7 @@ pub const INDEX_HTML: &str = r###"
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#101513" />
-    <title>Gather | Meeting room</title>
+    <title>Garay | Meeting room</title>
     <style>
         :root {
             color-scheme: dark;
@@ -120,6 +120,84 @@ pub const INDEX_HTML: &str = r###"
             background: #111714; color: var(--ink);
         }
         .hidden { display: none !important; }
+
+        /* Chat panel styles */
+        .roster { display: flex; flex-direction: column; }
+        .roster-head { flex-shrink: 0; }
+        .participant-list { flex: 1; overflow-y: auto; min-height: 0; }
+        .chat-toggle-btn {
+            min-width: 32px; min-height: 32px; padding: 4px; border: 1px solid var(--line);
+            border-radius: 6px; background: var(--surface-soft); color: var(--ink);
+            display: flex; align-items: center; justify-content: center;
+        }
+        .chat-toggle-btn:hover { background: var(--surface); }
+        .chat-toggle-btn[aria-expanded="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+        .chat-panel {
+            flex: 1; display: flex; flex-direction: column; min-height: 0;
+            border-top: 1px solid var(--line); background: #151b18;
+        }
+        .chat-panel.collapsed { display: none; }
+        .chat-messages {
+            flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0;
+        }
+        .chat-message {
+            max-width: 85%; padding: 8px 12px; border-radius: 12px; font-size: 13px; line-height: 1.4;
+            animation: fadeIn 150ms ease-out;
+        }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+        .chat-message.own { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-bottom-right-radius: 4px; }
+        .chat-message.other { align-self: flex-start; background: var(--surface-soft); color: var(--ink); border-bottom-left-radius: 4px; }
+        .chat-message.system { align-self: center; background: transparent; color: var(--muted); font-size: 11px; padding: 4px 8px; max-width: 100%; }
+        .chat-message-header { display: flex; align-items: baseline; gap: 6px; margin-bottom: 2px; font-size: 11px; }
+        .chat-message.own .chat-message-header { justify-content: flex-end; }
+        .chat-sender-name { font-weight: 700; }
+        .chat-message.own .chat-sender-name { color: var(--accent-ink); }
+        .chat-message.other .chat-sender-name { color: var(--ink); }
+        .chat-sender-role { font-size: 10px; text-transform: uppercase; padding: 1px 4px; border-radius: 3px; background: rgba(0,0,0,0.2); }
+        .chat-message.own .chat-sender-role { background: rgba(0,0,0,0.15); }
+        .chat-timestamp { color: var(--muted); font-size: 10px; }
+        .chat-message.own .chat-timestamp { color: rgba(25,34,14,0.7); }
+        .chat-message-content { word-wrap: break-word; }
+        .chat-input-form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); background: #151b18; flex-shrink: 0; }
+        .chat-input-form input { flex: 1; min-height: 42px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; background: #111714; color: var(--ink); font-size: 14px; }
+        .chat-input-form input:focus { outline: 2px solid var(--focus); outline-offset: 2px; border-color: var(--focus); }
+        .chat-input-form button { min-height: 42px; padding: 8px 16px; border: none; border-radius: 5px; background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+        .chat-input-form button:hover { filter: brightness(1.08); }
+        .chat-input-form button:disabled { opacity: 0.5; cursor: not-allowed; }
+        .chat-unread-badge {
+            position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px;
+            background: var(--danger); color: white; border-radius: 9px; font-size: 11px; font-weight: 700;
+            display: flex; align-items: center; justify-content: center; padding: 0 5px;
+        }
+        .chat-toggle-wrapper { position: relative; }
+
+        /* Tooltip utility for icon-only buttons */
+        .has-tooltip { position: relative; }
+        .has-tooltip::after {
+            content: attr(data-tooltip);
+            position: absolute; bottom: 120%; left: 50%; transform: translateX(-50%);
+            padding: 6px 10px; background: #1a1f1c; color: var(--ink); font-size: 11px;
+            border: 1px solid var(--line); border-radius: 4px; white-space: nowrap;
+            opacity: 0; pointer-events: none; transition: opacity 120ms ease-out;
+            z-index: 1000;
+        }
+        .has-tooltip::before {
+            content: ''; position: absolute; bottom: 108%; left: 50%; transform: translateX(-50%);
+            border: 5px solid transparent; border-top-color: var(--line); opacity: 0; pointer-events: none;
+            transition: opacity 120ms ease-out; z-index: 1000;
+        }
+        .has-tooltip:hover::after, .has-tooltip:hover::before { opacity: 1; }
+        .has-tooltip:focus-visible::after, .has-tooltip:focus-visible::before { opacity: 1; }
+
+        @media (max-width: 760px) {
+            .workspace { grid-template-columns: 1fr; }
+            .roster { border-left: 0; border-top: 1px solid var(--line); flex-direction: column; }
+            .chat-panel { max-height: 50vh; }
+            .chat-panel.collapsed { display: flex; }
+            .chat-panel:not(.collapsed) { position: fixed; bottom: 0; left: 0; right: 0; z-index: 100; max-height: 70vh; border-top-left-radius: 12px; border-top-right-radius: 12px; box-shadow: 0 -4px 20px rgba(0,0,0,0.4); }
+            .chat-toggle-btn { position: fixed; bottom: 16px; right: 16px; z-index: 101; min-width: 48px; min-height: 48px; border-radius: 24px; box-shadow: 0 4px 16px rgba(0,0,0,0.3); }
+            .chat-toggle-btn[aria-expanded="true"] { bottom: auto; top: 16px; }
+        }
         @media (max-width: 760px) {
             .topbar { min-height: 58px; padding: 0 16px; }
             .workspace { grid-template-columns: 1fr; }
@@ -139,7 +217,7 @@ pub const INDEX_HTML: &str = r###"
 </head>
 <body>
     <header class="topbar">
-        <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Gather</div>
+        <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Garay</div>
         <span class="eyebrow">Small rooms, together</span>
     </header>
 
@@ -166,15 +244,32 @@ pub const INDEX_HTML: &str = r###"
         <section id="meeting" class="meeting hidden" aria-label="Meeting room">
             <header class="meeting-head">
                 <div class="meeting-title"><h1 id="meetingTitle">Meeting</h1><span id="roomCode" class="room-code"></span></div>
-                <button id="copyInvite" class="button secondary" type="button" aria-label="Copy meeting invite">Copy invite</button>
+                <button id="copyInvite" class="button secondary has-tooltip" type="button" aria-label="Copy meeting invite" data-tooltip="Copy invite">Copy invite</button>
             </header>
             <div class="workspace">
                 <section class="stage" aria-label="Participant videos">
                     <div id="mediaGrid" class="media-grid" data-layout="grid" aria-live="off"></div>
                 </section>
                 <aside class="roster" aria-labelledby="rosterTitle">
-                    <div class="roster-head"><h2 id="rosterTitle">People</h2><span id="rosterCount" class="roster-count">0 here</span></div>
+                    <div class="roster-head">
+                        <h2 id="rosterTitle">People</h2>
+                        <div class="chat-toggle-wrapper">
+                            <button id="chatToggle" class="chat-toggle-btn has-tooltip" type="button" aria-label="Open chat" aria-expanded="false" aria-controls="chatPanel" data-tooltip="Chat">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                                </svg>
+                                <span class="chat-unread-badge hidden" id="chatUnreadBadge" aria-live="polite" aria-atomic="true">0</span>
+                            </button>
+                        </div>
+                    </div>
                     <ul id="participantList" class="participant-list"></ul>
+                    <div id="chatPanel" class="chat-panel collapsed" aria-label="Meeting chat" role="region">
+                        <div class="chat-messages" id="chatMessages" role="log" aria-live="polite" aria-label="Chat messages"></div>
+                        <form id="chatForm" class="chat-input-form" aria-label="Send message">
+                            <input type="text" id="chatInput" placeholder="Type a message..." maxlength="1000" autocomplete="off" aria-label="Chat message" />
+                            <button type="submit" id="chatSend" disabled>Send</button>
+                        </form>
+                    </div>
                 </aside>
             </div>
             <footer class="controls" aria-label="Meeting controls">
@@ -237,6 +332,18 @@ pub const INDEX_HTML: &str = r###"
         let isReconnecting = false;
         let isLeavingMeeting = false;
         let peerRebuildInProgress = false;
+
+        // Chat state
+        let chatPanel = null;
+        let chatToggle = null;
+        let chatMessages = null;
+        let chatForm = null;
+        let chatInput = null;
+        let chatSend = null;
+        let chatUnreadBadge = null;
+        let chatUnreadCount = 0;
+        let isChatPanelOpen = false;
+        let hasScrolledUp = false;
 
         function setStatus(target, text, isError = false) {
             target.textContent = text;
@@ -793,6 +900,10 @@ pub const INDEX_HTML: &str = r###"
                 setStatus(meetingStatus, `${message.display_name || 'A participant'} left the meeting.`);
                 return;
             }
+            if (message.type === 'chat-message') {
+                handleChatMessage(message);
+                return;
+            }
             if (message.type === 'candidate' && message.candidate) {
                 await peerConnection.addIceCandidate(message.candidate);
                 return;
@@ -836,6 +947,16 @@ pub const INDEX_HTML: &str = r###"
                 remoteMedia.clear();
                 mediaGrid.replaceChildren();
                 currentPeerId = '';
+                // Reset chat state on reconnect
+                chatMessages.replaceChildren();
+                chatUnreadCount = 0;
+                chatUnreadBadge.textContent = '0';
+                chatUnreadBadge.classList.add('hidden');
+                isChatPanelOpen = false;
+                chatPanel.classList.add('collapsed');
+                chatToggle.setAttribute('aria-expanded', 'false');
+                chatToggle.setAttribute('aria-label', 'Open chat');
+                hasScrolledUp = false;
                 if (peerConnection) {
                     peerConnection.close();
                     peerConnection = undefined;
@@ -959,9 +1080,96 @@ pub const INDEX_HTML: &str = r###"
             participants.clear();
             remoteMedia.clear();
             mediaGrid.replaceChildren();
+            // Reset chat state
+            chatMessages.replaceChildren();
+            chatUnreadCount = 0;
+            chatUnreadBadge.textContent = '0';
+            chatUnreadBadge.classList.add('hidden');
+            isChatPanelOpen = false;
+            chatPanel.classList.add('collapsed');
+            chatToggle.setAttribute('aria-expanded', 'false');
+            chatToggle.setAttribute('aria-label', 'Open chat');
+            hasScrolledUp = false;
             meeting.classList.add('hidden');
             entry.classList.remove('hidden');
             setStatus(entryStatus, 'You left the meeting.');
+        }
+
+        // Chat functions
+        function toggleChatPanel() {
+            isChatPanelOpen = !isChatPanelOpen;
+            chatPanel.classList.toggle('collapsed', !isChatPanelOpen);
+            chatToggle.setAttribute('aria-expanded', String(isChatPanelOpen));
+            chatToggle.setAttribute('aria-label', isChatPanelOpen ? 'Close chat' : 'Open chat');
+            if (isChatPanelOpen) {
+                chatUnreadCount = 0;
+                chatUnreadBadge.textContent = '0';
+                chatUnreadBadge.classList.add('hidden');
+                chatInput.focus();
+                scrollChatToBottom();
+            }
+        }
+
+        function scrollChatToBottom() {
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+            hasScrolledUp = false;
+        }
+
+        function sendChatMessage(event) {
+            event.preventDefault();
+            const content = chatInput.value.trim();
+            if (!content) return;
+            if (content.length > 1000) {
+                setStatus(meetingStatus, 'Message too long (max 1000 characters).', true);
+                return;
+            }
+            sendSignal({ type: 'chat', chat_message: content });
+            chatInput.value = '';
+            chatSend.disabled = true;
+        }
+
+        function formatTimestamp(timestamp) {
+            const date = new Date(timestamp);
+            return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function renderChatMessage(message) {
+            const isOwn = message.sender_id === currentPeerId;
+            const msgDiv = document.createElement('div');
+            msgDiv.className = `chat-message ${isOwn ? 'own' : 'other'}`;
+            msgDiv.innerHTML = `
+                <div class="chat-message-header">
+                    <span class="chat-sender-name">${escapeHtml(message.sender_name)}${isOwn ? ' (you)' : ''}</span>
+                    <span class="chat-sender-role">${escapeHtml(message.sender_role)}</span>
+                    <span class="chat-timestamp">${formatTimestamp(message.timestamp)}</span>
+                </div>
+                <div class="chat-message-content">${escapeHtml(message.content)}</div>
+            `;
+            chatMessages.appendChild(msgDiv);
+            if (!isOwn && !isChatPanelOpen) {
+                chatUnreadCount++;
+                chatUnreadBadge.textContent = chatUnreadCount > 99 ? '99+' : String(chatUnreadCount);
+                chatUnreadBadge.classList.remove('hidden');
+            }
+            if (!hasScrolledUp || isOwn) {
+                scrollChatToBottom();
+            }
+        }
+
+        function handleChatMessage(message) {
+            renderChatMessage({
+                sender_id: message.from,
+                sender_name: message.chat_sender,
+                sender_role: message.chat_sender_role,
+                content: message.chat_message,
+                timestamp: message.chat_timestamp,
+            });
         }
 
         byId('meetingForm').addEventListener('submit', joinMeeting);
@@ -1002,6 +1210,25 @@ pub const INDEX_HTML: &str = r###"
                 });
                 setFeaturedTile();
             });
+        });
+
+        // Chat initialization
+        chatPanel = byId('chatPanel');
+        chatToggle = byId('chatToggle');
+        chatMessages = byId('chatMessages');
+        chatForm = byId('chatForm');
+        chatInput = byId('chatInput');
+        chatSend = byId('chatSend');
+        chatUnreadBadge = byId('chatUnreadBadge');
+
+        chatToggle.addEventListener('click', toggleChatPanel);
+        chatForm.addEventListener('submit', sendChatMessage);
+        chatInput.addEventListener('input', () => {
+            chatSend.disabled = !chatInput.value.trim();
+        });
+        chatMessages.addEventListener('scroll', () => {
+            const { scrollTop, scrollHeight, clientHeight } = chatMessages;
+            hasScrolledUp = scrollTop + clientHeight < scrollHeight - 20;
         });
 
         const params = new URLSearchParams(location.search);

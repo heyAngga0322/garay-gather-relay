@@ -23,7 +23,10 @@ use tower_http::trace::TraceLayer;
 
 use crate::error_logging::*;
 use crate::metrics::MetricsRecorder;
-use crate::signaling::{MAX_WS_MESSAGE_SIZE, RoomQuery, SignalMessage, validate_room_id};
+use crate::signaling::{
+    ChatMessage, MAX_CHAT_HISTORY, MAX_WS_MESSAGE_SIZE, RoomQuery, SignalMessage,
+    validate_chat_message, validate_room_id,
+};
 use metrics_exporter_prometheus::PrometheusBuilder;
 
 pub const MAX_PEERS_PER_ROOM: usize = 4;
@@ -129,6 +132,7 @@ pub struct MeetingState {
     pub participants: HashMap<String, crate::signaling::ParticipantState>,
     pub lock: bool,
     pub lobby: bool,
+    pub chat_history: VecDeque<ChatMessage>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -222,6 +226,7 @@ impl AppState {
                 participants: HashMap::new(),
                 lock: false,
                 lobby: false,
+                chat_history: VecDeque::new(),
             },
         );
 
@@ -396,6 +401,10 @@ impl AppState {
             sdp: String::new(),
             candidate: None,
             participants: snapshot,
+            chat_message: String::new(),
+            chat_timestamp: 0,
+            chat_sender: String::new(),
+            chat_sender_role: String::new(),
         })
         .unwrap_or_default();
 
@@ -1217,6 +1226,10 @@ async fn handle_socket(
         sdp: String::new(),
         candidate: None,
         participants: roster.clone(),
+        chat_message: String::new(),
+        chat_timestamp: 0,
+        chat_sender: String::new(),
+        chat_sender_role: String::new(),
     };
     if let Ok(payload) = serde_json::to_string(&welcome) {
         let _ = tx.send(payload).await;
@@ -1236,6 +1249,10 @@ async fn handle_socket(
         sdp: String::new(),
         candidate: None,
         participants: roster.clone(),
+        chat_message: String::new(),
+        chat_timestamp: 0,
+        chat_sender: String::new(),
+        chat_sender_role: String::new(),
     };
 
     let joined_payload = serde_json::to_string(&joined_notification).unwrap();
@@ -1318,6 +1335,78 @@ async fn handle_socket(
                 }
                 drop(meetings);
                 state.broadcast_roster_snapshot(&room_id).await;
+            } else if signal.kind == "chat" {
+                if let Err(error) = validate_chat_message(&signal.chat_message) {
+                    log_ws_error(&peer_id, &room_id, &error, "invalid_chat_message");
+                    continue;
+                }
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+
+                let chat_message = ChatMessage {
+                    id: format!("msg-{}", timestamp),
+                    sender_id: peer_id.clone(),
+                    sender_name: display_name.clone(),
+                    sender_role: role.clone(),
+                    content: signal.chat_message.trim().to_string(),
+                    timestamp,
+                };
+
+                // Store in room history (bounded)
+                {
+                    let mut meetings = state.meetings.lock().await;
+                    if let Some(meeting) = meetings.get_mut(&room_id) {
+                        meeting.chat_history.push_back(chat_message.clone());
+                        if meeting.chat_history.len() > MAX_CHAT_HISTORY {
+                            meeting.chat_history.pop_front();
+                        }
+                    }
+                }
+
+                // Broadcast to all peers in room
+                let broadcast = SignalMessage {
+                    kind: "chat-message".to_string(),
+                    room: room_id.clone(),
+                    peer_id: peer_id.clone(),
+                    from: peer_id.clone(),
+                    to: String::new(),
+                    display_name: String::new(),
+                    role: String::new(),
+                    muted: false,
+                    camera_on: false,
+                    screen_share: false,
+                    sdp: String::new(),
+                    candidate: None,
+                    participants: Vec::new(),
+                    chat_message: chat_message.content,
+                    chat_timestamp: chat_message.timestamp,
+                    chat_sender: chat_message.sender_name,
+                    chat_sender_role: chat_message.sender_role,
+                };
+
+                if let Ok(payload) = serde_json::to_string(&broadcast) {
+                    let rooms = state.rooms.lock().await;
+                    if let Some(peers) = rooms.get(&room_id) {
+                        for peer in peers {
+                            if peer.tx.try_send(payload.clone()).is_err() {
+                                log_ws_slow_client(&peer.id, &room_id, "chat-message");
+                            }
+                        }
+                    }
+                }
+
+                MetricsRecorder::chat_message_received();
+                MetricsRecorder::chat_message_sent();
+
+                // Update chat history size metric
+                {
+                    let meetings = state.meetings.lock().await;
+                    if let Some(meeting) = meetings.get(&room_id) {
+                        MetricsRecorder::chat_history_size(&room_id, meeting.chat_history.len());
+                    }
+                }
             }
 
             match state
@@ -1384,6 +1473,10 @@ async fn handle_socket(
         sdp: String::new(),
         candidate: None,
         participants: Vec::new(),
+        chat_message: String::new(),
+        chat_timestamp: 0,
+        chat_sender: String::new(),
+        chat_sender_role: String::new(),
     };
     if let Ok(payload) = serde_json::to_string(&left_notification) {
         for peer in remaining_peers {

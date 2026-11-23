@@ -92,6 +92,18 @@ impl MetricsRecorder {
     pub fn ws_slow_client() {
         counter!("garay_ws_slow_client_total").increment(1);
     }
+
+    pub fn chat_message_sent() {
+        counter!("garay_chat_messages_sent_total").increment(1);
+    }
+
+    pub fn chat_message_received() {
+        counter!("garay_chat_messages_received_total").increment(1);
+    }
+
+    pub fn chat_history_size(room_id: &str, size: usize) {
+        gauge!("garay_chat_history_size", "room_id" => room_id.to_owned()).set(size as f64);
+    }
 }
 
 pub struct TimedScope {

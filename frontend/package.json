@@ -1,0 +1,28 @@
+{
+  "name": "frontend",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@types/uuid": "^9.0",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "@vue/test-utils": "^2.4",
+    "jsdom": "^24.0",
+    "playwright": "^1.43",
+    "typescript": "~7.0.2",
+    "vite": "^8.3.6",
+    "vitest": "^1.4"
+  },
+  "dependencies": {
+    "@vueuse/core": "^10.9",
+    "pinia": "^2.1",
+    "uuid": "^9.0",
+    "vue": "^3.4",
+    "vue-router": "^4.3"
+  }
+}
