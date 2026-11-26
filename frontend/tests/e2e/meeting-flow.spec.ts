@@ -40,7 +40,8 @@ test.describe('Meeting Flow', () => {
     // Wait for local video element to appear
     const localVideo = page.locator('.tile video').first();
     await expect(localVideo).toBeVisible({ timeout: 15000 });
-    await expect(localVideo).toHaveAttribute('muted', '');
+    // Check muted property (set via :muted.prop binding)
+    await expect(localVideo).toHaveJSProperty('muted', true);
   });
 
   test('should show roster with host participant', async ({ page }) => {

@@ -129,6 +129,7 @@ function handleLeave() {
       <button
         type="button"
         :aria-pressed="layout === 'grid'"
+        data-layout-choice="grid"
         @click="handleLayoutChange('grid')"
       >
         Grid
@@ -136,6 +137,7 @@ function handleLeave() {
       <button
         type="button"
         :aria-pressed="layout === 'speaker'"
+        data-layout-choice="speaker"
         @click="handleLayoutChange('speaker')"
       >
         Speaker

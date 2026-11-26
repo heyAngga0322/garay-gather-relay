@@ -28,6 +28,10 @@ interface Emits {
 const props = defineProps<Props>();
 const emit = defineEmits<Emits>();
 
+const remoteParticipants = computed(() =>
+  props.participants.filter(p => p.peer_id !== props.currentPeerId)
+);
+
 const featuredPeerId = computed(() => {
   return props.pinnedPeerId || props.activeSpeakerId || props.currentPeerId;
 });
@@ -86,7 +90,7 @@ function shouldShow(peerId: string): boolean {
 
     <!-- Remote participants -->
     <VideoTile
-      v-for="participant in participants"
+      v-for="participant in remoteParticipants"
       :key="participant.peer_id"
       :peer-id="participant.peer_id"
       :is-local="false"

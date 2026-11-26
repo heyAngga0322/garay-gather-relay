@@ -1,0 +1,6 @@
+bind_address = "0.0.0.0:3000"
+max_peers_per_room = 4
+log_format = "json"
+log_level = "info"
+
+api_keys = { "test-key" = ["meeting:create", "meeting:tickets", "ice:config"] }

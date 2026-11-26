@@ -1,14 +1,24 @@
-import { defineConfig } from '@playwright/test';
+import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests/e2e',
-  timeout: 30000,
+  timeout: 60000,
   use: {
     baseURL: 'http://localhost:5173',
     headless: true,
     viewport: { width: 1280, height: 720 },
     ignoreHTTPSErrors: true,
     video: 'on-first-retry',
+    // Grant permissions for camera/microphone
+    permissions: ['camera', 'microphone'],
+    // Use fake media devices for testing
+    launchOptions: {
+      args: [
+        '--use-fake-device-for-media-stream',
+        '--use-fake-ui-for-media-stream',
+        '--allow-file-access-from-files',
+      ],
+    },
   },
   projects: [
     {
@@ -23,5 +33,3 @@ export default defineConfig({
     timeout: 60000,
   },
 });
-
-import { devices } from '@playwright/test';

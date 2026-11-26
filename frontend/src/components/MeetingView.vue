@@ -60,8 +60,8 @@ function setStatus(message: string, error = false) {
 // Initialize meeting config from route
 function initMeetingConfig() {
   const roomId = route.params.room as string;
-  const ticket = route.query.ticket as string;
-  const displayName = route.query.display_name as string || meetingStore.displayName;
+  const ticket = (route.query.ticket as string) || meetingStore.ticket;
+  const displayName = (route.query.display_name as string) || meetingStore.displayName;
 
   if (!roomId || !ticket || !displayName) {
     router.push({ name: 'entry', query: { error: 'Missing meeting parameters' } });
@@ -216,6 +216,13 @@ function handleChatMessage(message: any) {
     sender_role: message.chat_sender_role,
     content: message.chat_message,
     timestamp: message.chat_timestamp,
+  });
+}
+
+function sendChatMessage(content: string) {
+  send({
+    type: 'chat',
+    chat_message: content,
   });
 }
 
@@ -476,8 +483,8 @@ onUnmounted(() => {
   <div class="meeting">
     <header class="meeting-head">
       <div class="meeting-title">
-        <h1 id="meetingTitle">{{ displayName }}'s meeting</h1>
-        <span id="roomCode" class="room-code">{{ roomId }}</span>
+        <h1 id="meetingTitle">{{ meetingStore.displayName }}'s meeting</h1>
+        <span id="roomCode" class="room-code">{{ meetingStore.roomId }}</span>
       </div>
       <button id="copyInvite" class="button secondary has-tooltip" @click="copyInvite" data-tooltip="Copy invite">
         Copy invite

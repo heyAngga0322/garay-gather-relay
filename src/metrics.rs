@@ -42,6 +42,14 @@ impl MetricsRecorder {
         gauge!("garay_relay_tasks_active").decrement(1.0);
     }
 
+    pub fn rtp_relay_queue_depth(depth: usize) {
+        gauge!("garay_rtp_relay_queue_depth").set(depth as f64);
+    }
+
+    pub fn rtp_relay_stalled() {
+        counter!("garay_rtp_relay_stalled_total").increment(1);
+    }
+
     pub fn rtp_packet_forwarded(room_id: &str, kind: &str, bytes: usize) {
         counter!("garay_rtp_packets_forwarded_total", "room_id" => room_id.to_owned(), "kind" => kind.to_owned()).increment(1);
         histogram!("garay_rtp_packet_bytes", "room_id" => room_id.to_owned(), "kind" => kind.to_owned()).record(bytes as f64);
@@ -85,6 +93,10 @@ impl MetricsRecorder {
         counter!("garay_capacity_rejections_total", "room_id" => room_id.to_owned()).increment(1);
     }
 
+    pub fn ice_candidates_rejected() {
+        counter!("garay_ice_candidates_rejected_total").increment(1);
+    }
+
     pub fn error_recorded(category: &str, context: &str) {
         counter!("garay_errors_total", "category" => category.to_owned(), "context" => context.to_owned()).increment(1);
     }
@@ -103,6 +115,10 @@ impl MetricsRecorder {
 
     pub fn chat_history_size(room_id: &str, size: usize) {
         gauge!("garay_chat_history_size", "room_id" => room_id.to_owned()).set(size as f64);
+    }
+
+    pub fn cleanup_rooms_removed(count: u64) {
+        counter!("garay_cleanup_rooms_removed_total").increment(count);
     }
 }
 

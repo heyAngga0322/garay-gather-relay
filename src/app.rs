@@ -8,9 +8,10 @@ use std::{
 use axum::extract::ws::{Message, WebSocket};
 use axum::{
     Json, Router,
-    extract::{Path, Query, State, WebSocketUpgrade},
+    extract::{Path, Query, Request, State, WebSocketUpgrade},
     http::StatusCode,
-    response::{Html, IntoResponse},
+    middleware::{self, Next},
+    response::IntoResponse,
     routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc};
 use tower::ServiceBuilder;
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::error_logging::*;
@@ -35,6 +37,14 @@ pub const MAX_SIGNALING_STATE_BYTES: usize = 4 * 1024;
 pub const MAX_OUTBOUND_QUEUE_MESSAGES: usize = 32;
 #[allow(dead_code)]
 pub const MAX_SIGNALING_MESSAGES_PER_SECOND: usize = 10;
+
+// DoS protection limits
+pub const MAX_ROOMS: usize = 1000;
+pub const MAX_MEETINGS: usize = 1000;
+pub const MAX_PEERS_TOTAL: usize = 10000;
+pub const EMPTY_ROOM_TTL_SECS: u64 = 5 * 60; // 5 minutes
+pub const INACTIVE_MEETING_TTL_SECS: u64 = 60 * 60; // 1 hour
+pub const CLEANUP_INTERVAL_SECS: u64 = 5 * 60; // 5 minutes
 
 pub fn validate_display_name(display_name: &str) -> Result<(), String> {
     let trimmed = display_name.trim();
@@ -105,6 +115,9 @@ pub struct AppState {
     max_peers_per_room: usize,
     metrics_handle: PrometheusHandle,
     turn_config: Arc<Option<serde_json::Value>>,
+    cleanup_handle: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// API keys for REST endpoint authentication (key -> permissions)
+    api_keys: Arc<std::collections::HashMap<String, Vec<String>>>,
 }
 
 #[allow(dead_code)]
@@ -127,12 +140,14 @@ pub struct MeetingState {
     pub room_id: String,
     pub owner_name: String,
     pub host_ticket: String,
+    pub host_ticket_expires_at: u128,
     pub guest_tickets: HashMap<String, MeetingTicket>,
     pub members: Vec<String>,
     pub participants: HashMap<String, crate::signaling::ParticipantState>,
     pub lock: bool,
     pub lobby: bool,
     pub chat_history: VecDeque<ChatMessage>,
+    pub last_activity_ms: u128,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -190,6 +205,16 @@ impl AppState {
         metrics_handle: PrometheusHandle,
         turn_config: Option<serde_json::Value>,
     ) -> Self {
+        Self::with_policy_and_keys(max_peers_per_room, allowed_origins, metrics_handle, turn_config, std::collections::HashMap::new())
+    }
+
+    fn with_policy_and_keys(
+        max_peers_per_room: usize,
+        allowed_origins: Vec<String>,
+        metrics_handle: PrometheusHandle,
+        turn_config: Option<serde_json::Value>,
+        api_keys: std::collections::HashMap<String, Vec<String>>,
+    ) -> Self {
         Self {
             rooms: Arc::new(Mutex::new(HashMap::new())),
             meetings: Arc::new(Mutex::new(HashMap::new())),
@@ -198,6 +223,8 @@ impl AppState {
             max_peers_per_room: max_peers_per_room.max(1),
             metrics_handle,
             turn_config: Arc::new(turn_config),
+            cleanup_handle: Arc::new(tokio::sync::Mutex::new(None)),
+            api_keys: Arc::new(api_keys),
         }
     }
 
@@ -208,11 +235,33 @@ impl AppState {
         let trimmed = display_name.trim();
         validate_display_name(trimmed)?;
 
+        // Enforce global limits
+        let meetings_count = self.meetings.lock().await.len();
+        if meetings_count >= MAX_MEETINGS {
+            return Err(format!(
+                "Server at maximum meeting capacity ({})",
+                MAX_MEETINGS
+            ));
+        }
+
+        let rooms_count = self.rooms.lock().await.len();
+        if rooms_count >= MAX_ROOMS {
+            return Err(format!("Server at maximum room capacity ({})", MAX_ROOMS));
+        }
+
         let room_id = self.next_room_id().await;
         let host_ticket = self.make_ticket(&room_id, "host").await;
         let mut rooms = self.rooms.lock().await;
         rooms.entry(room_id.clone()).or_default();
         drop(rooms);
+
+        // Host ticket expires in 24 hours (configurable via constant)
+        const HOST_TICKET_TTL_MS: u128 = 24 * 60 * 60 * 1000;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let host_ticket_expires_at = now_ms + HOST_TICKET_TTL_MS;
 
         let mut meetings = self.meetings.lock().await;
         meetings.insert(
@@ -221,12 +270,14 @@ impl AppState {
                 room_id: room_id.clone(),
                 owner_name: trimmed.to_owned(),
                 host_ticket: host_ticket.clone(),
+                host_ticket_expires_at,
                 guest_tickets: HashMap::new(),
                 members: vec![trimmed.to_owned()],
                 participants: HashMap::new(),
                 lock: false,
                 lobby: false,
                 chat_history: VecDeque::new(),
+                last_activity_ms: now_ms,
             },
         );
 
@@ -246,6 +297,11 @@ impl AppState {
         validate_display_name(trimmed)?;
         validate_room_id(room_id)?;
 
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+
         let mut meetings = self.meetings.lock().await;
         let meeting = meetings
             .get_mut(room_id)
@@ -254,12 +310,11 @@ impl AppState {
             return Err(format!("Meeting {room_id} is locked."));
         }
 
+        // Update last activity
+        meeting.last_activity_ms = now_ms;
+
         let ticket = self.make_ticket(room_id, "guest").await;
-        let expires_at_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            + 3_600_000;
+        let expires_at_ms = now_ms + 3_600_000;
 
         meeting.guest_tickets.insert(
             ticket.clone(),
@@ -292,24 +347,22 @@ impl AppState {
             .ok_or_else(|| format!("Unknown meeting: {room_id}"))?;
 
         if ticket == meeting.host_ticket {
+            if meeting.host_ticket_expires_at <= now_ms {
+                return Err(format!("Host ticket for room {room_id} has expired."));
+            }
             return Ok("host".to_string());
         }
 
+        // Remove guest ticket from HashMap (consumes it) instead of just marking consumed
         let guest_ticket = meeting
             .guest_tickets
-            .get_mut(ticket)
+            .remove(ticket)
             .ok_or_else(|| format!("Unknown or invalid join ticket for room {room_id}"))?;
 
-        if guest_ticket.consumed {
-            return Err(format!(
-                "Join ticket for room {room_id} has already been used."
-            ));
-        }
         if guest_ticket.expires_at_ms <= now_ms {
             return Err(format!("Join ticket for room {room_id} has expired."));
         }
 
-        guest_ticket.consumed = true;
         Ok(guest_ticket.role.clone())
     }
 
@@ -332,10 +385,18 @@ impl AppState {
         peer_id: &str,
         access: &TicketAccess,
     ) -> Result<crate::signaling::ParticipantState, String> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+
         let mut meetings = self.meetings.lock().await;
         let meeting = meetings
             .get_mut(room_id)
             .ok_or_else(|| format!("Unknown meeting: {room_id}"))?;
+
+        // Update last activity
+        meeting.last_activity_ms = now_ms;
 
         validate_display_name(&access.display_name)?;
 
@@ -586,6 +647,18 @@ pub async fn try_register_peer(
 ) -> Result<(), RoomAdmissionError> {
     validate_room_id(room_id).map_err(RoomAdmissionError::InvalidRoomId)?;
 
+    // Check global peer limit
+    let total_peers: usize = {
+        let rooms = state.rooms.lock().await;
+        rooms.values().map(|v| v.len()).sum()
+    };
+    if total_peers >= MAX_PEERS_TOTAL {
+        return Err(RoomAdmissionError::RoomFull {
+            room: room_id.to_string(),
+            limit: MAX_PEERS_TOTAL,
+        });
+    }
+
     let mut rooms = state.rooms.lock().await;
     let room_members = rooms.entry(room_id.to_string()).or_default();
     if room_members.len() >= state.max_peers_per_room {
@@ -628,6 +701,9 @@ pub async fn resolve_ticket_access(
         .ok_or_else(|| format!("Unknown meeting: {trimmed_room}"))?;
 
     if ticket == meeting.host_ticket {
+        if meeting.host_ticket_expires_at <= now_ms {
+            return Err(format!("Host ticket for room {trimmed_room} has expired."));
+        }
         return Ok(TicketAccess {
             room_id: trimmed_room.to_owned(),
             role: "host".to_owned(),
@@ -635,16 +711,12 @@ pub async fn resolve_ticket_access(
         });
     }
 
+    // Remove guest ticket from HashMap (consumes it) instead of just marking consumed
     let guest_ticket = meeting
         .guest_tickets
-        .get_mut(ticket)
+        .remove(ticket)
         .ok_or_else(|| format!("Unknown or invalid join ticket for room {trimmed_room}"))?;
 
-    if guest_ticket.consumed {
-        return Err(format!(
-            "Join ticket for room {trimmed_room} has already been used."
-        ));
-    }
     if guest_ticket.expires_at_ms <= now_ms {
         return Err(format!("Join ticket for room {trimmed_room} has expired."));
     }
@@ -652,7 +724,6 @@ pub async fn resolve_ticket_access(
         return Err("This meeting is in the lobby. A host must admit the guest first.".to_owned());
     }
 
-    guest_ticket.consumed = true;
     let resolved_name = display_name
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -685,10 +756,159 @@ where
     })
 }
 
+/// Background cleanup task to prevent unbounded HashMap growth
+async fn cleanup_task(state: AppState) {
+    let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(CLEANUP_INTERVAL_SECS));
+    loop {
+        interval.tick().await;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+
+        // Clean up empty rooms
+        let mut rooms_removed = 0;
+        {
+            let mut rooms = state.rooms.lock().await;
+            let mut meetings = state.meetings.lock().await;
+
+            // Find empty rooms older than TTL
+            let empty_rooms: Vec<String> = rooms
+                .iter()
+                .filter_map(|(room_id, peers)| {
+                    if peers.is_empty() {
+                        if let Some(meeting) = meetings.get(room_id) {
+                            let inactive_ms = now_ms.saturating_sub(meeting.last_activity_ms);
+                            if inactive_ms > (EMPTY_ROOM_TTL_SECS as u128 * 1000) {
+                                return Some(room_id.clone());
+                            }
+                        }
+                    }
+                    None
+                })
+                .collect();
+
+            for room_id in empty_rooms {
+                rooms.remove(&room_id);
+                meetings.remove(&room_id);
+                rooms_removed += 1;
+            }
+
+            // Clean up inactive meetings (no activity for TTL)
+            let inactive_meetings: Vec<String> = meetings
+                .iter()
+                .filter_map(|(room_id, meeting)| {
+                    let inactive_ms = now_ms.saturating_sub(meeting.last_activity_ms);
+                    if inactive_ms > (INACTIVE_MEETING_TTL_SECS as u128 * 1000) {
+                        Some(room_id.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            for room_id in inactive_meetings {
+                rooms.remove(&room_id);
+                meetings.remove(&room_id);
+                rooms_removed += 1;
+            }
+
+            // Clean up expired guest tickets
+            for meeting in meetings.values_mut() {
+                let expired_tickets: Vec<String> = meeting
+                    .guest_tickets
+                    .iter()
+                    .filter(|(_, ticket)| ticket.expires_at_ms <= now_ms)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for ticket in expired_tickets {
+                    meeting.guest_tickets.remove(&ticket);
+                }
+            }
+        }
+
+        // Clean up WebRTC agent state for disconnected peers
+        state.webrtc.cleanup_stale_peers().await;
+
+        if rooms_removed > 0 {
+            MetricsRecorder::cleanup_rooms_removed(rooms_removed as u64);
+            tracing::debug!(rooms_removed, "Cleanup task removed stale rooms/meetings");
+        }
+    }
+}
+
+/// Check if an API key has a specific permission
+fn check_permission(api_keys: &std::collections::HashMap<String, Vec<String>>, key: &str, permission: &str) -> bool {
+    if let Some(permissions) = api_keys.get(key) {
+        permissions.iter().any(|p| p == permission || p == "*")
+    } else {
+        false
+    }
+}
+
+/// Middleware to check API key permissions for specific endpoints
+async fn api_auth_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    // Only apply to API routes that need authentication
+    let path = request.uri().path();
+    let required_permission = if path.starts_with("/api/meeting") {
+        if path.ends_with("/ticket") {
+            "meeting:tickets"
+        } else {
+            "meeting:create"
+        }
+    } else if path == "/api/ice-config" {
+        "ice:config"
+    } else {
+        // Not an authenticated route, pass through
+        return Ok(next.run(request).await);
+    };
+
+    // If no API keys configured, allow (development mode)
+    if state.api_keys.is_empty() {
+        return Ok(next.run(request).await);
+    }
+
+    // Extract API key from Authorization header
+    let auth_header = request
+        .headers()
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Missing Authorization header" })),
+            )
+        })?;
+
+    if !auth_header.starts_with("Bearer ") {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Invalid Authorization header format, expected Bearer token" })),
+        ));
+    }
+
+    let api_key = auth_header["Bearer ".len()..].trim();
+
+    // Validate API key and permission
+    if !check_permission(&state.api_keys, api_key, required_permission) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Insufficient permissions" })),
+        ));
+    }
+
+    Ok(next.run(request).await)
+}
+
 pub async fn create_app(
     metrics_handle: PrometheusHandle,
     max_peers_per_room: usize,
     turn_config: Option<serde_json::Value>,
+    api_keys: std::collections::HashMap<String, Vec<String>>,
 ) -> Router {
     let allowed_origins: Vec<String> = std::env::var("WEBRTC_ALLOWED_ORIGINS")
         .or_else(|_| std::env::var("ALLOWED_ORIGINS"))
@@ -705,28 +925,50 @@ pub async fn create_app(
     if app_env == "production" && allowed_origins.is_empty() {
         panic!("WEBRTC_ALLOWED_ORIGINS must be configured in production mode.");
     }
-    let state = AppState::with_policy(
+    let state = AppState::with_policy_and_keys(
         max_peers_per_room,
         allowed_origins.clone(),
         metrics_handle,
         turn_config,
+        api_keys,
     );
+
+    // Start background cleanup task
+    let cleanup_state = state.clone();
+    let cleanup_handle = tokio::spawn(async move {
+        cleanup_task(cleanup_state).await;
+    });
+    *state.cleanup_handle.lock().await = Some(cleanup_handle);
 
     tracing::info!(capacity = max_peers_per_room, origins = ?allowed_origins, env = %app_env, "Server configured");
 
+    // Static file serving for the Vue.js frontend (built to ../web)
+    // In production, the web directory is copied into the container at /app/web
+    // In development, it's at ../web relative to the binary
+    let static_dir = std::env::var("GARAY_STATIC_DIR").unwrap_or_else(|_| "../web".to_string());
+    let static_dir_clone = static_dir.clone();
+
     let app = Router::new()
-        .route("/", get(index))
+        // API routes (must come before static file serving to avoid conflicts)
         .route("/health", get(health))
         .route("/ready", get(readiness))
         .route("/live", get(liveness))
         .route("/metrics", get(prometheus_metrics))
+        // Protected API routes with authentication middleware
         .route("/api/meeting", post(create_meeting_handler))
         .route(
             "/api/meeting/{room}/ticket",
             post(request_guest_ticket_handler),
         )
         .route("/api/ice-config", get(ice_config_handler))
+        .layer(middleware::from_fn_with_state(state.clone(), api_auth_middleware))
+        // Public WebSocket endpoint (uses ticket-based auth)
         .route("/ws", get(websocket_handler))
+        // Static file serving for the frontend
+        .fallback_service(
+            ServeDir::new(&static_dir)
+                .not_found_service(ServeFile::new(format!("{static_dir_clone}/index.html"))),
+        )
         .layer(
             ServiceBuilder::new()
                 .layer(TraceLayer::new_for_http())
@@ -788,10 +1030,6 @@ async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoResponse 
         [("Content-Type", "text/plain; version=0.0.4")],
         metrics,
     )
-}
-
-async fn index() -> Html<&'static str> {
-    Html(crate::ui::INDEX_HTML)
 }
 
 async fn create_meeting_handler(
@@ -903,7 +1141,10 @@ async fn websocket_handler(
             .into_response();
     }
 
+    // Configure WebSocket frame size limits to prevent DoS via fragmented messages
+    const MAX_WS_FRAME_SIZE: usize = 16_384; // 16KB max frame size
     ws.max_message_size(MAX_WS_MESSAGE_SIZE)
+        .max_frame_size(MAX_WS_FRAME_SIZE)
         .on_upgrade(move |socket| handle_socket(socket, room_id, access, state))
 }
 

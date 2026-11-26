@@ -1,6 +1,6 @@
 # Multi-stage Dockerfile for Garay WebRTC Signaling Server
-# Build stage
-FROM rust:1.83-slim-bookworm AS builder
+# Stage 1: Build Rust backend
+FROM rust:1.83-slim-bookworm AS rust-builder
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -22,7 +22,22 @@ RUN cargo fetch
 COPY src ./src
 RUN cargo build --release
 
-# Runtime stage
+# Stage 2: Build Vue.js frontend
+FROM node:22-slim AS frontend-builder
+
+WORKDIR /app/frontend
+
+# Copy package files for dependency caching
+COPY frontend/package.json frontend/bun.lock ./
+
+# Install dependencies (using npm since bun.lock may not work with npm ci)
+RUN npm ci
+
+# Copy frontend source and build
+COPY frontend/ .
+RUN npm run build
+
+# Stage 3: Runtime
 FROM debian:bookworm-slim AS runtime
 
 # Install runtime dependencies
@@ -37,14 +52,20 @@ RUN groupadd -r garay && useradd -r -g garay -d /app -s /sbin/nologin garay
 
 WORKDIR /app
 
-# Copy binary from builder
-COPY --from=builder /app/target/release/garay /app/garay
+# Copy binary from rust-builder
+COPY --from=rust-builder /app/target/release/garay /app/garay
+
+# Copy built frontend from frontend-builder
+COPY --from=frontend-builder /app/web /app/web
 
 # Copy config example as default config
 COPY config.toml.example /app/config.toml
 
 # Create directory for TLS certificates (if mounted)
 RUN mkdir -p /app/certs && chown -R garay:garay /app/certs
+
+# Set static directory for frontend assets
+ENV GARAY_STATIC_DIR=/app/web
 
 # Switch to non-root user
 USER garay

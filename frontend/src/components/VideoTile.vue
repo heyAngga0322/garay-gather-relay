@@ -64,7 +64,7 @@ watch(() => props.stream, (newStream) => {
       ref="videoRef"
       autoplay
       playsinline
-      :muted="isLocal"
+      :muted.prop="isLocal"
       :class="{ mirror: isLocal }"
       :aria-label="isLocal ? 'Your camera preview' : `Video of ${name}`"
     />

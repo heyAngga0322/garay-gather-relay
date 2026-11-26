@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -9,7 +10,7 @@ use rtc::{
     peer_connection::configuration::media_engine::MediaEngine,
     rtp_transceiver::rtp_sender::{RTCRtpCodingParameters, RTCRtpEncodingParameters},
 };
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, broadcast, broadcast::error::SendError};
 use webrtc::{
     media_stream::{
         Track,
@@ -28,6 +29,57 @@ use crate::metrics::MetricsRecorder;
 use crate::signaling::{CandidateMessage, SignalMessage};
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 
+/// Consolidated negotiation state per peer.
+/// Replaces the three separate HashMaps: negotiation_locks, local_offers, queued_negotiations.
+struct PeerNegotiationState {
+    /// Mutex to serialize all negotiation operations for this peer
+    lock: Mutex<()>,
+    /// Inner mutable state protected by the lock
+    inner: Mutex<PeerNegotiationStateInner>,
+}
+
+struct PeerNegotiationStateInner {
+    /// True if this peer has a local offer pending (server-initiated offer not yet answered)
+    local_offer_pending: bool,
+    /// Count of queued renegotiations waiting for the current offer to be answered
+    queued_count: u32,
+    /// Timestamp of last negotiation activity for debugging/stale detection
+    last_activity: Instant,
+    /// ICE username fragment (ufrag) extracted from local SDP for candidate validation
+    ice_ufrag: Option<String>,
+    /// ICE password (pwd) extracted from local SDP for candidate validation
+    ice_pwd: Option<String>,
+    /// Rate limiting for ICE candidates: timestamps of recent candidate messages
+    candidate_timestamps: Vec<Instant>,
+}
+
+impl Default for PeerNegotiationStateInner {
+    fn default() -> Self {
+        Self {
+            local_offer_pending: false,
+            queued_count: 0,
+            last_activity: Instant::now(),
+            ice_ufrag: None,
+            ice_pwd: None,
+            candidate_timestamps: Vec::new(),
+        }
+    }
+}
+
+impl Default for PeerNegotiationState {
+    fn default() -> Self {
+        Self {
+            lock: Mutex::new(()),
+            inner: Mutex::new(PeerNegotiationStateInner::default()),
+        }
+    }
+}
+
+/// Maximum ICE candidates per second per peer (rate limit)
+const MAX_ICE_CANDIDATES_PER_SECOND: usize = 50;
+/// Time window for rate limiting (1 second)
+const ICE_CANDIDATE_RATE_WINDOW: Duration = Duration::from_secs(1);
+
 #[derive(Default)]
 pub struct WebRtcAgent {
     connections: Arc<Mutex<HashMap<String, Arc<dyn PeerConnection>>>>,
@@ -36,9 +88,8 @@ pub struct WebRtcAgent {
     relay_tasks: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
     published_tracks: Arc<Mutex<HashMap<String, PublishedTrack>>>,
     ready_peers: Arc<Mutex<HashSet<String>>>,
-    negotiation_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
-    local_offers: Arc<Mutex<HashSet<String>>>,
-    queued_negotiations: Arc<Mutex<HashMap<String, u32>>>,
+    /// Consolidated per-peer negotiation state
+    peer_negotiations: Arc<Mutex<HashMap<String, Arc<PeerNegotiationState>>>>,
     relay_lifecycle_lock: Arc<Mutex<()>>,
     udp_addrs: Arc<Vec<String>>,
 }
@@ -69,9 +120,7 @@ impl Clone for WebRtcAgent {
             relay_tasks: self.relay_tasks.clone(),
             published_tracks: self.published_tracks.clone(),
             ready_peers: self.ready_peers.clone(),
-            negotiation_locks: self.negotiation_locks.clone(),
-            local_offers: self.local_offers.clone(),
-            queued_negotiations: self.queued_negotiations.clone(),
+            peer_negotiations: self.peer_negotiations.clone(),
             relay_lifecycle_lock: self.relay_lifecycle_lock.clone(),
             udp_addrs: self.udp_addrs.clone(),
         }
@@ -174,12 +223,25 @@ impl WebRtcAgent {
         peer_id: &str,
     ) -> Result<Option<SignalMessage>, webrtc::error::Error> {
         let key = self.key(room, peer_id);
-        let negotiation_lock = self.negotiation_lock(&key).await;
-        let _negotiation_guard = negotiation_lock.lock().await;
+        let neg_state = self.peer_negotiation_state(&key).await;
+        let _negotiation_guard = neg_state.lock.lock().await;
+        {
+            let mut inner = neg_state.inner.lock().await;
+            inner.last_activity = Instant::now();
+        }
         match signal.kind.as_str() {
             "offer" => {
                 let pc = self.get_or_create(&key).await?;
-                if self.local_offers.lock().await.remove(&key) {
+                let had_local_offer = {
+                    let mut inner = neg_state.inner.lock().await;
+                    if inner.local_offer_pending {
+                        inner.local_offer_pending = false;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if had_local_offer {
                     pc.set_local_description(RTCSessionDescription::rollback(None)?)
                         .await?;
                 }
@@ -188,17 +250,20 @@ impl WebRtcAgent {
                 let added_existing_tracks = self.add_existing_tracks(&key, room).await?;
                 let answer = pc.create_answer(None).await?;
                 pc.set_local_description(answer.clone()).await?;
+                // Extract and store ICE credentials from local SDP (answer)
+                {
+                    let (ufrag, pwd) = extract_ice_credentials(&answer.sdp);
+                    let mut inner = neg_state.inner.lock().await;
+                    inner.ice_ufrag = ufrag;
+                    inner.ice_pwd = pwd;
+                }
                 self.ready_peers.lock().await.insert(key.clone());
-                if added_existing_tracks {
-                    let mut queued = self.queued_negotiations.lock().await;
-                    *queued.entry(key.clone()).or_insert(0) += 1;
-                } else {
-                    let mut queued = self.queued_negotiations.lock().await;
-                    if let Some(count) = queued.get_mut(&key) {
-                        *count -= 1;
-                        if *count == 0 {
-                            queued.remove(&key);
-                        }
+                {
+                    let mut inner = neg_state.inner.lock().await;
+                    if added_existing_tracks {
+                        inner.queued_count += 1;
+                    } else if inner.queued_count > 0 {
+                        inner.queued_count -= 1;
                     }
                 }
                 Ok(Some(SignalMessage {
@@ -225,35 +290,60 @@ impl WebRtcAgent {
                 let pc = self.get(&key).await?;
                 pc.set_remote_description(RTCSessionDescription::answer(signal.sdp.clone())?)
                     .await?;
-                let had_local_offer = self.local_offers.lock().await.remove(&key);
-                if had_local_offer {
-                    let mut send_next = false;
-                    {
-                        let mut queued = self.queued_negotiations.lock().await;
-                        if let Some(count) = queued.get_mut(&key) {
-                            *count -= 1;
-                            if *count == 0 {
-                                queued.remove(&key);
-                            } else {
-                                send_next = true;
-                            }
+                // Extract and store ICE credentials from local SDP (answer)
+                {
+                    let (ufrag, pwd) = extract_ice_credentials(&signal.sdp);
+                    let mut inner = neg_state.inner.lock().await;
+                    inner.ice_ufrag = ufrag;
+                    inner.ice_pwd = pwd;
+                }
+                let send_next = {
+                    let mut inner = neg_state.inner.lock().await;
+                    if inner.local_offer_pending {
+                        inner.local_offer_pending = false;
+                        if inner.queued_count > 0 {
+                            inner.queued_count -= 1;
+                            inner.queued_count > 0
+                        } else {
+                            false
                         }
+                    } else {
+                        false
                     }
-                    if send_next {
-                        self.send_offer(&key, room, peer_id, &pc).await?;
-                    }
+                };
+                if send_next {
+                    drop(_negotiation_guard);
+                    self.send_offer(&key, room, peer_id, &pc).await?;
                 }
                 Ok(None)
             }
             "candidate" => {
                 if let Some(candidate) = &signal.candidate {
+                    // Rate limit ICE candidates
+                    let rate_limit_ok = {
+                        let mut inner = neg_state.inner.lock().await;
+                        check_ice_candidate_rate_limit(&mut inner.candidate_timestamps)
+                    };
+                    if !rate_limit_ok {
+                        MetricsRecorder::ice_candidates_rejected();
+                        return Ok(None);
+                    }
+                    // Validate candidate username_fragment against stored ufrag
+                    let ufrag = {
+                        let inner = neg_state.inner.lock().await;
+                        inner.ice_ufrag.clone()
+                    };
+                    if !validate_ice_candidate(&candidate.candidate, &ufrag) {
+                        MetricsRecorder::ice_candidates_rejected();
+                        return Ok(None);
+                    }
                     self.get(&key)
                         .await?
                         .add_ice_candidate(RTCIceCandidateInit {
                             candidate: candidate.candidate.clone(),
                             sdp_mid: candidate.sdp_mid.clone(),
                             sdp_mline_index: candidate.sdp_mline_index,
-                            username_fragment: None,
+                            username_fragment: ufrag,
                             url: None,
                         })
                         .await?;
@@ -270,18 +360,16 @@ impl WebRtcAgent {
         peer_id: &str,
     ) -> Result<(), webrtc::error::Error> {
         let key = self.key(room, peer_id);
-        let negotiation_lock = self.negotiation_lock(&key).await;
-        let _negotiation_guard = negotiation_lock.lock().await;
-        let mut queued = self.queued_negotiations.lock().await;
-        if let Some(count) = queued.get_mut(&key) {
-            *count -= 1;
-            if *count == 0 {
-                queued.remove(&key);
-            }
+        let neg_state = self.peer_negotiation_state(&key).await;
+        let _negotiation_guard = neg_state.lock.lock().await;
+        let mut inner = neg_state.inner.lock().await;
+        if inner.queued_count > 0 {
+            inner.queued_count -= 1;
         } else {
             return Ok(());
         }
-        drop(queued);
+        drop(inner);
+        drop(_negotiation_guard);
         let pc = self.get(&key).await?;
         self.send_offer(&key, room, peer_id, &pc).await
     }
@@ -325,9 +413,14 @@ impl WebRtcAgent {
                 .collect()
         };
 
+        // Create bounded broadcast channel for packets to all destinations
+        // Channel capacity: 1000 packets
+        const RELAY_CHANNEL_CAPACITY: usize = 1000;
+        let (broadcast_tx, _broadcast_rx) = broadcast::channel::<rtc::rtp::packet::Packet>(RELAY_CHANNEL_CAPACITY);
+
         for (destination_key, pc) in destinations {
-            let negotiation_lock = self.negotiation_lock(&destination_key).await;
-            let _negotiation_guard = negotiation_lock.lock().await;
+            let neg_state = self.peer_negotiation_state(&destination_key).await;
+            let _negotiation_guard = neg_state.lock.lock().await;
             if !self.ready_peers.lock().await.contains(&destination_key) {
                 log_debug(
                     "relay destination not ready",
@@ -346,20 +439,90 @@ impl WebRtcAgent {
                 .await?;
         }
 
+        drop(lifecycle_guard);
+
         // Clone values needed for the spawned task to satisfy 'static lifetime
         let agent = self.clone();
         let source_for_task = source.clone();
         let publication_key_for_task = publication_key.clone();
         let room_for_task = room.clone();
+        let source_key_for_task = source_key.clone();
+        let broadcast_tx_for_task = broadcast_tx.clone();
         let (cancel_tx, mut cancel_rx) = oneshot::channel();
         self.relay_tasks
             .lock()
             .await
             .insert(publication_key.clone(), cancel_tx);
         MetricsRecorder::relay_task_started();
+
+        // Spawn a single forwarding task that reads from broadcast and forwards to ALL current relays
+        // This dynamically picks up new relays added via add_existing_tracks
+        let agent_forward = agent.clone();
+        let publication_key_forward = publication_key_for_task.clone();
+        let room_forward = room_for_task.clone();
+        let source_key_forward = source_key_for_task.clone();
+        let mut broadcast_rx = broadcast_tx_for_task.subscribe();
+
         tokio::spawn(async move {
-            let mut failed_destinations = HashSet::new();
-            let mut _packet_count = 0u64;
+            loop {
+                tokio::select! {
+                    _ = agent_forward.relay_cancelled(&publication_key_forward) => break,
+                    packet_result = broadcast_rx.recv() => {
+                        match packet_result {
+                            Ok(packet) => {
+                                // Get all current relays for this publication key
+                                let relays: Vec<(String, Arc<TrackLocalStaticRTP>)> = {
+                                    let relays_lock = agent_forward.relays.lock().await;
+                                    relays_lock
+                                        .iter()
+                                        .filter(|(relay_key, _)| relay_key.starts_with(&format!("{publication_key_forward}->")))
+                                        .map(|(_, relay)| (relay.destination_peer_key.clone(), relay.output.clone()))
+                                        .collect()
+                                };
+
+                                for (destination_key, output) in relays {
+                                    let mut packet_clone = packet.clone();
+                                    let output_ssrc = output.ssrcs().await.first().copied();
+                                    if let Some(ssrc) = output_ssrc {
+                                        packet_clone.header.ssrc = ssrc;
+                                    }
+                                    let payload_len = packet_clone.payload.len();
+                                    let kind = if packet_clone.header.payload_type == 111 { "audio" } else { "video" };
+                                    match tokio::time::timeout(Duration::from_millis(100), output.write_rtp(packet_clone)).await {
+                                        Ok(Ok(_)) => {
+                                            MetricsRecorder::rtp_packet_forwarded(&room_forward, kind, payload_len);
+                                        }
+                                        Ok(Err(error)) => {
+                                            MetricsRecorder::rtp_packet_dropped(&room_forward, "write_error");
+                                            let (source_peer, dest_peer) = (
+                                                source_key_forward.split(':').nth(1).unwrap_or(""),
+                                                destination_key.split(':').nth(1).unwrap_or(""),
+                                            );
+                                            log_rtp_relay_error(source_peer, dest_peer, &room_forward, &error);
+                                            agent_forward
+                                                .notify_peer_relay_error(&destination_key, &error.to_string())
+                                                .await;
+                                        }
+                                        Err(_) => {
+                                            // Timeout - backpressure, drop packet
+                                            MetricsRecorder::rtp_packet_dropped(&room_forward, "backpressure_timeout");
+                                            MetricsRecorder::rtp_relay_stalled();
+                                        }
+                                    }
+                                }
+                            }
+                            Err(_) => break, // Channel closed
+                        }
+                    }
+                }
+            }
+        });
+
+        // Main relay task: poll source and broadcast to all destinations
+        tokio::spawn(async move {
+            let mut last_packet_time = Instant::now();
+            const STALLED_THRESHOLD: Duration = Duration::from_secs(30);
+
             loop {
                 tokio::select! {
                     _ = &mut cancel_rx => break,
@@ -378,47 +541,24 @@ impl WebRtcAgent {
                                 | TrackRemoteEvent::OnEnded,
                             ) | None => break,
                         };
-                        _packet_count += 1;
-                        let outputs: Vec<_> = agent
-                            .relays
-                            .lock()
-                            .await
-                            .iter()
-                            .filter(|(relay_key, _)| {
-                                relay_key.starts_with(&format!("{publication_key_for_task}->"))
-                            })
-                            .filter(|(_, relay)| {
-                                !failed_destinations.contains(&relay.destination_peer_key)
-                            })
-                            .map(|(_, relay)| {
-                                (relay.destination_peer_key.clone(), relay.output.clone())
-                            })
-                            .collect();
-                        for (destination_key, output) in outputs {
-                            let mut packet = packet.clone();
-                            let output_ssrc = output.ssrcs().await.first().copied();
-                            if let Some(ssrc) = output_ssrc {
-                                packet.header.ssrc = ssrc;
+
+                        // Check for stalled relay (no packets for 30 seconds)
+                        // Check BEFORE updating last_packet_time so we measure time since last packet
+                        if last_packet_time.elapsed() > STALLED_THRESHOLD {
+                            MetricsRecorder::rtp_relay_stalled();
+                        }
+                        last_packet_time = Instant::now();
+
+                        // Broadcast packet to all destinations
+                        // The broadcast channel has a buffer of 1000, so send will only block when full
+                        match broadcast_tx_for_task.send(packet) {
+                            Ok(receiver_count) => {
+                                // Successfully sent to receivers
+                                MetricsRecorder::rtp_relay_queue_depth(receiver_count);
                             }
-                            let payload_len = packet.payload.len();
-                            let kind = if packet.header.payload_type == 111 { "audio" } else { "video" };
-                            if let Err(error) = output.write_rtp(packet).await {
-                                MetricsRecorder::rtp_packet_dropped(&room_for_task, "write_error");
-                                let (source_peer, dest_peer) = (
-                                    source_key.split(':').nth(1).unwrap_or(""),
-                                    destination_key.split(':').nth(1).unwrap_or(""),
-                                );
-                                log_rtp_relay_error(source_peer, dest_peer, &room_for_task, &error);
-                                if failed_destinations.insert(destination_key.clone()) {
-                                    agent
-                                        .notify_peer_relay_error(
-                                            &destination_key,
-                                            &error.to_string(),
-                                        )
-                                        .await;
-                                }
-                            } else {
-                                MetricsRecorder::rtp_packet_forwarded(&room, kind, payload_len);
+                            Err(SendError(_)) => {
+                                // All receivers dropped
+                                break;
                             }
                         }
                     }
@@ -428,7 +568,7 @@ impl WebRtcAgent {
             agent.relay_tasks.lock().await.remove(&publication_key);
             agent.remove_publication(&publication_key).await;
         });
-        drop(lifecycle_guard);
+
         Ok(())
     }
 
@@ -629,7 +769,15 @@ impl WebRtcAgent {
     ) -> Result<(), webrtc::error::Error> {
         let offer = pc.create_offer(None).await?;
         pc.set_local_description(offer.clone()).await?;
-        self.local_offers.lock().await.insert(key.to_owned());
+        // Extract and store ICE credentials from local SDP (offer)
+        {
+            let (ufrag, pwd) = extract_ice_credentials(&offer.sdp);
+            let neg_state = self.peer_negotiation_state(key).await;
+            let mut inner = neg_state.inner.lock().await;
+            inner.local_offer_pending = true;
+            inner.ice_ufrag = ufrag;
+            inner.ice_pwd = pwd;
+        }
         self.send_to_peer(
             key,
             SignalMessage {
@@ -663,10 +811,10 @@ impl WebRtcAgent {
         peer_id: &str,
         pc: &Arc<dyn PeerConnection>,
     ) -> Result<(), webrtc::error::Error> {
-        let has_local_offer = self.local_offers.lock().await.contains(key);
+        let neg_state = self.peer_negotiation_state(key).await;
+        let has_local_offer = neg_state.inner.lock().await.local_offer_pending;
         if has_local_offer {
-            let mut queued = self.queued_negotiations.lock().await;
-            *queued.entry(key.to_owned()).or_insert(0) += 1;
+            neg_state.inner.lock().await.queued_count += 1;
             return Ok(());
         }
         self.send_offer(key, room, peer_id, pc).await
@@ -705,12 +853,27 @@ impl WebRtcAgent {
         Ok(pc)
     }
 
-    async fn negotiation_lock(&self, key: &str) -> Arc<Mutex<()>> {
-        let mut locks = self.negotiation_locks.lock().await;
-        locks
+    /// Get or create the consolidated negotiation state for a peer.
+    /// This replaces the separate negotiation_locks, local_offers, and queued_negotiations HashMaps.
+    async fn peer_negotiation_state(&self, key: &str) -> Arc<PeerNegotiationState> {
+        let mut states = self.peer_negotiations.lock().await;
+        states
             .entry(key.to_owned())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .or_insert_with(|| Arc::new(PeerNegotiationState::default()))
             .clone()
+    }
+
+    /// Check if a relay task has been cancelled.
+    /// Returns a future that resolves when the relay is cancelled.
+    async fn relay_cancelled(&self, publication_key: &str) {
+        // Poll the relay_tasks map to check for cancellation
+        loop {
+            let exists = self.relay_tasks.lock().await.contains_key(publication_key);
+            if !exists {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     async fn get(&self, key: &str) -> Result<Arc<dyn PeerConnection>, webrtc::error::Error> {
@@ -756,8 +919,8 @@ impl WebRtcAgent {
         for relay in relays {
             MetricsRecorder::track_unpublished(room);
             let destination_key = relay.destination_peer_key;
-            let negotiation_lock = self.negotiation_lock(&destination_key).await;
-            let _negotiation_guard = negotiation_lock.lock().await;
+            let neg_state = self.peer_negotiation_state(&destination_key).await;
+            let _negotiation_guard = neg_state.lock.lock().await;
             if let Ok(pc) = self.get(&destination_key).await {
                 if let Err(error) = pc.remove_track(&relay.sender).await {
                     let dest_peer = destination_key.split(':').nth(1).unwrap_or("");
@@ -793,6 +956,7 @@ impl WebRtcAgent {
         let lifecycle_guard = self.relay_lifecycle_lock.lock().await;
         let pc = self.connections.lock().await.remove(&key);
         self.ready_peers.lock().await.remove(&key);
+        self.peer_negotiations.lock().await.remove(&key);
         let publications: Vec<String> = {
             let mut tracks = self.published_tracks.lock().await;
             let keys = tracks
@@ -804,8 +968,6 @@ impl WebRtcAgent {
             keys
         };
         self.senders.lock().await.remove(&key);
-        self.local_offers.lock().await.remove(&key);
-        self.queued_negotiations.lock().await.remove(&key);
         self.relays
             .lock()
             .await
@@ -818,10 +980,87 @@ impl WebRtcAgent {
             self.remove_publication(&publication_key).await;
         }
     }
+
+    /// Clean up stale peer connections and relay state
+    /// Called periodically by the cleanup task to prevent memory leaks
+    pub async fn cleanup_stale_peers(&self) {
+        // Clean up negotiation state for disconnected peers
+        let keys_to_check: Vec<String> = {
+            let connections = self.connections.lock().await;
+            connections.keys().cloned().collect()
+        };
+
+        let mut neg_states = self.peer_negotiations.lock().await;
+        neg_states.retain(|key, _| keys_to_check.contains(key));
+
+        // Clean up relays for disconnected peers
+        // relay key format: "{publication_key}->{destination_key}" where publication_key = "{source_key}:{track_id}"
+        let mut relays = self.relays.lock().await;
+        relays.retain(|relay_key, _| {
+            // Extract source_key from relay_key (format: "{source_key}:{track_id}->{destination_key}")
+            if let Some(pub_key) = relay_key.split("->").next() {
+                if let Some(source_key) = pub_key.split(':').next() {
+                    return keys_to_check.iter().any(|k| k.starts_with(source_key));
+                }
+            }
+            false
+        });
+
+        // Clean up published_tracks for disconnected peers
+        let mut tracks = self.published_tracks.lock().await;
+        tracks.retain(|_, publication| keys_to_check.contains(&publication.source_peer_key));
+    }
 }
 
 fn is_relay_destination(key: &str, source_key: &str, room: &str) -> bool {
     key.starts_with(&format!("{room}:")) && key != source_key
+}
+
+/// Extract ICE credentials (ufrag and pwd) from local SDP
+fn extract_ice_credentials(sdp: &str) -> (Option<String>, Option<String>) {
+    let mut ufrag = None;
+    let mut pwd = None;
+    for line in sdp.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("a=ice-ufrag:") {
+            ufrag = Some(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix("a=ice-pwd:") {
+            pwd = Some(rest.to_string());
+        }
+    }
+    (ufrag, pwd)
+}
+
+/// Validate ICE candidate username_fragment against peer's expected ufrag
+fn validate_ice_candidate(candidate: &str, expected_ufrag: &Option<String>) -> bool {
+    // If we don't have expected ufrag yet, allow (will be validated later)
+    let Some(expected) = expected_ufrag else {
+        return true;
+    };
+    // Parse candidate for username_fragment (ufrag)
+    // Candidate format: "candidate:<foundation> <component> <protocol> <priority> <ip> <port> typ <type> [ufrag <ufrag>] [pwd <pwd>]"
+    // The ufrag is typically in the candidate attribute as "ufrag:<value>"
+    for part in candidate.split_whitespace() {
+        if let Some(rest) = part.strip_prefix("ufrag:") {
+            return rest == expected;
+        }
+    }
+    // If no ufrag in candidate, allow (some implementations don't include it)
+    true
+}
+
+/// Check and update rate limit for ICE candidates
+fn check_ice_candidate_rate_limit(timestamps: &mut Vec<Instant>) -> bool {
+    let now = Instant::now();
+    // Remove timestamps older than the rate window
+    timestamps.retain(|ts| now.duration_since(*ts) < ICE_CANDIDATE_RATE_WINDOW);
+    // Check if we're at the limit
+    if timestamps.len() >= MAX_ICE_CANDIDATES_PER_SECOND {
+        return false;
+    }
+    // Add current timestamp
+    timestamps.push(now);
+    true
 }
 
 fn remote_sdp_supports_codec(sdp: &str, mime_type: &str, clock_rate: u32, channels: u16) -> bool {
@@ -1689,8 +1928,8 @@ mod tests {
         let audio_agent = agent.clone();
         let audio_key = key.clone();
         let audio_change = async move {
-            let lock = audio_agent.negotiation_lock(&audio_key).await;
-            let _guard = lock.lock().await;
+            let neg_state = audio_agent.peer_negotiation_state(&audio_key).await;
+            let _guard = neg_state.lock.lock().await;
             let server = audio_agent.get(&audio_key).await?;
             server
                 .add_transceiver_from_kind(RtpCodecKind::Audio, None)
@@ -1702,8 +1941,8 @@ mod tests {
         let video_agent = agent.clone();
         let video_key = key.clone();
         let video_change = async move {
-            let lock = video_agent.negotiation_lock(&video_key).await;
-            let _guard = lock.lock().await;
+            let neg_state = video_agent.peer_negotiation_state(&video_key).await;
+            let _guard = neg_state.lock.lock().await;
             let server = video_agent.get(&video_key).await?;
             server
                 .add_transceiver_from_kind(RtpCodecKind::Video, None)
@@ -1715,8 +1954,9 @@ mod tests {
         let (audio_result, video_result) = tokio::join!(audio_change, video_change);
         audio_result.unwrap();
         video_result.unwrap();
-        assert!(agent.local_offers.lock().await.contains(&key));
-        assert!(agent.queued_negotiations.lock().await.contains_key(&key));
+        let neg_state = agent.peer_negotiation_state(&key).await;
+        assert!(neg_state.inner.lock().await.local_offer_pending);
+        assert!(neg_state.inner.lock().await.queued_count > 0);
 
         let offer_message = next_signal_of_kind(&mut rx, "offer").await;
         browser
@@ -1758,7 +1998,8 @@ mod tests {
 
         let queued_offer = next_signal_of_kind(&mut rx, "offer").await;
         assert_eq!(queued_offer.to, "browser");
-        assert!(agent.local_offers.lock().await.contains(&key));
+        let neg_state = agent.peer_negotiation_state(&key).await;
+        assert!(neg_state.inner.lock().await.local_offer_pending);
 
         agent.remove_peer("negotiation-room", "browser").await;
         browser.close().await.unwrap();
@@ -1819,7 +2060,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(answer.kind, "answer");
-        assert!(!agent.local_offers.lock().await.contains(&key));
+        let neg_state = agent.peer_negotiation_state(&key).await;
+        assert!(!neg_state.inner.lock().await.local_offer_pending);
         browser
             .set_remote_description(RTCSessionDescription::answer(answer.sdp).unwrap())
             .await

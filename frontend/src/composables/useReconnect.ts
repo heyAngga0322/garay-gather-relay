@@ -63,6 +63,7 @@ export function useReconnect(): UseReconnectReturn {
         if (!freshTicket) throw new Error('No fresh ticket received');
 
         // Success - the caller should handle the actual reconnection with the new ticket
+        isReconnecting.value = false;
         onReconnected();
         return;
       } catch (error) {

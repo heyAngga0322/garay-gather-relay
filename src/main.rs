@@ -3,7 +3,6 @@ pub mod config;
 pub mod error_logging;
 pub mod metrics;
 pub mod signaling;
-pub mod ui;
 pub mod webrtc;
 
 use config::ServerConfig;
@@ -39,7 +38,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(exporter);
 
     let turn_config = config.turn_config_json();
-    let app = app::create_app(metrics_handle, config.max_peers_per_room, turn_config).await;
+    let api_keys = config.api_keys;
+    let app = app::create_app(metrics_handle, config.max_peers_per_room, turn_config, api_keys).await;
 
     let listener = tokio::net::TcpListener::bind(config.bind_address)
         .await

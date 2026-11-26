@@ -1,8 +1,8 @@
 # Garay WebRTC Signaling Server Configuration
 # Copy to config.toml and customize, or use environment variables with GARAY__ prefix
 # Example: GARAY__BIND_ADDRESS="0.0.0.0:3000"
+# Note: This file uses a flat structure (no [server] prefix) to match the ServerConfig struct
 
-[server]
 # Network bind address (host:port)
 # Environment: GARAY__BIND_ADDRESS
 bind_address = "0.0.0.0:3000"
@@ -19,13 +19,17 @@ log_format = "json"
 # Environment: GARAY__LOG_LEVEL
 log_level = "info"
 
+# API Keys for REST endpoint authentication
+# Map of API key -> list of permissions (e.g., "meeting:create", "meeting:tickets", "ice:config")
+# Environment: GARAY__API_KEYS (inline table)
+# Example:
+# api_keys = { "dev-key-123" = ["meeting:create", "meeting:tickets", "ice:config"] }
+api_keys = {}
+
 # TLS Configuration
 # In production, terminate TLS at reverse proxy (nginx/Caddy/Traefik)
 # and connect to Garay via plain HTTP.
 # Set tls_enabled = true only for development with self-signed certs.
-[server.tls]
-# Enable TLS (default: false)
-# Environment: GARAY__TLS_ENABLED
 tls_enabled = false
 
 # Path to TLS certificate file (PEM format)
@@ -41,24 +45,33 @@ tls_enabled = false
 # Environment: GARAY__TLS__AUTO_GENERATE
 auto_generate = true
 
+# Directory to persist auto-generated certificates (default: ~/.garay/certs)
+# Environment: GARAY__TLS__CERT_DIR
+# cert_dir = "/etc/garay/certs"
+
+# Validity period for auto-generated certificates in days (default: 90)
+# Environment: GARAY__TLS__AUTO_GENERATE_VALIDITY_DAYS
+# auto_generate_validity_days = 90
+
+# Key algorithm for auto-generated certificates: "ECDSA" or "RSA" (default: "ECDSA")
+# Environment: GARAY__TLS__KEY_ALGORITHM
+# key_algorithm = "ECDSA"
+
+# RSA key size in bits (default: 3072, only used if key_algorithm = "RSA")
+# Environment: GARAY__TLS__RSA_KEY_SIZE
+# rsa_key_size = 3072
+
 # TURN/STUN Configuration
 # Configure TURN servers for NAT traversal in restrictive networks.
 # Obtain credentials from your TURN server (coturn, eturnal, etc.)
-[server.turn]
-# List of ICE server URLs (STUN and/or TURN)
-# Examples:
-#   STUN: "stun:stun.l.google.com:19302"
-#   TURN: "turn:turn.example.com:3478?transport=udp"
-#   TURNS: "turns:turn.example.com:5349?transport=tcp"
-# Environment: GARAY__TURN__URLS
-urls = [
+turn.urls = [
   "stun:stun.l.google.com:19302"
 ]
 
 # TURN username (required for TURN URLs)
 # Environment: GARAY__TURN__USERNAME
-# username = "garay-user"
+# turn.username = "garay-user"
 
 # TURN credential (password or static auth secret)
 # Environment: GARAY__TURN__CREDENTIAL
-# credential = "your-turn-password"
+# turn.credential = "your-turn-password"

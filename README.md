@@ -1,6 +1,6 @@
 # Garay (Gather Relay)
 
-Garay (Gather Relay) is a small-group meeting prototype built with Rust, Axum, Tokio, and the `webrtc` crate. It serves the Gather meeting UI, manages room membership and signaling over WebSockets, and relays encoded RTP through server-side WebRTC peer connections. Garay is not yet a production-ready meeting service.
+Garay (Gather Relay) is a small-group meeting prototype built with Rust, Axum, Tokio, and the `webrtc` crate. It serves a Vue.js meeting UI, manages room membership and signaling over WebSockets, and relays encoded RTP through server-side WebRTC peer connections. Garay is not yet a production-ready meeting service.
 
 Each browser establishes a WebRTC connection to the Rust server. The server forwards incoming RTP to the other participants in the room; media is not sent directly between browsers.
 
@@ -11,8 +11,7 @@ Each browser establishes a WebRTC connection to the Rust server. The server forw
 - Server-side SDP offer/answer handling, ICE exchange, and queued renegotiation
 - RTP forwarding between participants through server-side peer connections (SFU relay)
 - Late-join replay of existing publications
-- Embedded HTML/CSS/JavaScript meeting UI (no frontend CDN dependency)
-- **Vue.js frontend** (`frontend/`) with Vite build system as a progressive replacement for the embedded UI
+- **Vue.js frontend** (`frontend/`) with Vite build system, served as static files from the Rust binary
 - Meeting creation and guest admission using short-lived join tickets with role (host/guest)
 - Participant roster, local preview, remote media tiles, and mic/camera controls
 - Grid and active-speaker presentation with pin controls
@@ -38,6 +37,7 @@ Each browser establishes a WebRTC connection to the Rust server. The server forw
 - **TLS configuration infrastructure** (cert/key loading, self-signed generation for dev) — reverse proxy termination recommended for production
 - **TURN/STUN configuration** via `/api/ice-config` endpoint
 - **Origin allowlisting** for browser-facing WebSocket upgrades
+- **Multi-stage Docker build** with Rust backend and Vue.js frontend
 
 ## Requirements
 
@@ -175,12 +175,20 @@ Each browser negotiates with its own server-side peer connection. The server rou
 
 - `src/main.rs`: Tokio application entrypoint; logging, metrics, graceful shutdown, TLS config loading
 - `src/config.rs`: Configuration management (TOML + `GARAY__` env vars), TLS cert loading/generation, TURN config
-- `src/app.rs`: Axum routes, shared state, room admission, WebSocket handling, membership notifications, and cleanup
+- `src/app.rs`: Axum routes, shared state, room admission, WebSocket handling, membership notifications, cleanup, and static file serving
 - `src/error_logging.rs`: Structured logging helpers with tracing and metrics integration
 - `src/metrics.rs`: Prometheus metrics recorder with counters, gauges, histograms
 - `src/signaling.rs`: Serde models for signaling messages, ICE candidates, chat, and participant state
-- `src/ui.rs`: Embedded HTML, CSS, and browser-side WebRTC logic (legacy UI)
 - `src/webrtc.rs`: Server-side `webrtc` crate peer connections, SDP negotiation, RTP publication and relay (SFU), track cleanup, and resource-baseline acceptance tests
+
+### Frontend
+
+- `frontend/`: Vue.js 3 + TypeScript + Vite single-page application
+  - Pinia for state management
+  - Vue Router for navigation (EntryView → MeetingView)
+  - Composables for WebSocket, WebRTC, media devices, speaker detection, reconnect
+  - Vitest for unit tests, Playwright for E2E tests
+  - Built to `../web/` and served as static files by the Rust binary
 
 ## Configuration
 
@@ -269,23 +277,42 @@ Microphone and camera controls appear in the meeting control bar. Roster labels 
 - The Chromium suite covers participant media and controls, but full sprint acceptance for moderation, reconnect recovery, device selection, and screen sharing remains outstanding.
 - Browser automation environment has a `libsimdjson` version mismatch (node linked against .36, system has .37) requiring manual symlink fix.
 
-## Vue.js Frontend (Day 1 Migration Complete)
+## Vue.js Frontend (Migration Complete - Day 3)
 
-A new Vue.js frontend lives in `frontend/` with:
-- Vite build system
+A Vue.js frontend lives in `frontend/` with:
+- Vite build system with dev proxy to Rust backend
 - TypeScript + Vue 3 (Composition API)
 - Pinia for state management
-- Vitest + Playwright for testing
-- Progressive migration path from the embedded UI
+- Vue Router for SPA navigation
+- Composables for WebSocket, WebRTC, media devices, speaker detection, reconnect
+- Vitest for unit tests (163 tests), Playwright for E2E tests (8 tests)
+- Production build output served as static files by the Rust binary
 
 ```sh
 cd frontend
 npm ci
-npm run dev      # Development server
-npm run build    # Production build
-npm run test     # Unit tests
-npm run test:e2e # E2E tests
+npm run dev      # Development server (proxies API/WS to localhost:3000)
+npm run build    # Production build to ../web/
+npm run test     # Unit tests (Vitest)
+npm run test:e2e # E2E tests (Playwright, requires Rust backend running)
 ```
+
+### Development Workflow
+
+1. Start the Rust backend: `cargo run` (serves on `0.0.0.0:3000`)
+2. Start the Vue dev server: `cd frontend && npm run dev` (serves on `0.0.0.0:5173` with Vite proxy)
+3. Open `http://localhost:5173` in browser
+
+### Production Deployment
+
+The frontend is built into `../web/` and served directly by the Rust binary. The multi-stage Dockerfile handles both builds:
+
+```sh
+docker build -t garay .
+docker run -p 3000:3000 garay
+```
+
+Then open `http://localhost:3000`.
 
 ## Acknowledgements
 
