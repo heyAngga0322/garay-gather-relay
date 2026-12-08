@@ -1,5 +1,6 @@
 pub mod app;
 pub mod config;
+pub mod error;
 pub mod error_logging;
 pub mod metrics;
 pub mod signaling;
@@ -7,6 +8,7 @@ pub mod webrtc;
 
 use config::ServerConfig;
 use metrics_exporter_prometheus::PrometheusBuilder;
+use std::time::Duration;
 use tokio::signal::ctrl_c;
 
 use crate::error_logging::{log_server_shutdown, log_server_starting};
@@ -28,35 +30,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .init();
     }
 
-    // Initialize Prometheus metrics exporter
-    let (recorder, exporter) = PrometheusBuilder::new()
-        .build()
-        .expect("failed to build Prometheus exporter");
-    let metrics_handle = recorder.handle();
-
-    // Spawn the exporter task
-    tokio::spawn(exporter);
+    // Initialize Prometheus metrics exporter with global recorder
+    let metrics_handle = PrometheusBuilder::new()
+        .install_recorder()
+        .map_err(|e| format!("failed to install Prometheus recorder: {e}"))?;
 
     let turn_config = config.turn_config_json();
-    let api_keys = config.api_keys;
-    let app = app::create_app(metrics_handle, config.max_peers_per_room, turn_config, api_keys).await;
+    let (app, state) = app::create_app(
+        metrics_handle,
+        config.max_peers_per_room,
+        turn_config,
+        config.api_keys,
+    )
+    .await;
 
     let listener = tokio::net::TcpListener::bind(config.bind_address)
         .await
-        .expect("failed to bind to address");
+        .map_err(|e| format!("failed to bind to address {}: {}", config.bind_address, e))?;
 
-    log_server_starting(&listener.local_addr().unwrap().to_string());
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("failed to get local address: {e}"))?;
+    log_server_starting(&addr.to_string());
 
     // Graceful shutdown with connection draining
-    let shutdown = async {
-        ctrl_c().await.expect("failed to install Ctrl+C handler");
+    let shutdown = async move {
+        if let Err(e) = ctrl_c().await {
+            tracing::error!(error = %e, "Failed to install Ctrl+C handler");
+        }
         log_server_shutdown();
+
+        // Initiate graceful shutdown with 30 second timeout
+        state.shutdown(Duration::from_secs(30)).await;
     };
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await
-        .expect("server failed");
+        .map_err(|e| format!("server failed: {e}"))?;
 
     Ok(())
 }

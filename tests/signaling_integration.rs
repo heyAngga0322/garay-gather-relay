@@ -44,7 +44,8 @@ async fn start_test_server(addr: &str) -> tokio::task::JoinHandle<()> {
             })
             .clone();
 
-        let app = garay::app::create_app(metrics_handle, 4, None, std::collections::HashMap::new()).await;
+        let (app, _state) =
+            garay::app::create_app(metrics_handle, 4, None, std::collections::HashMap::new()).await;
 
         axum::serve(listener, app)
             .with_graceful_shutdown(async {

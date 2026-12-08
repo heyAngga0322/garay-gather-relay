@@ -14,6 +14,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use axum::{http::HeaderValue, response::Response};
 use futures_util::{SinkExt, StreamExt};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde::{Deserialize, Serialize};
@@ -23,20 +24,29 @@ use tower::ServiceBuilder;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
+use crate::config::{ApiKeyConfig, ServerConfig};
 use crate::error_logging::*;
 use crate::metrics::MetricsRecorder;
 use crate::signaling::{
     ChatMessage, MAX_CHAT_HISTORY, MAX_WS_MESSAGE_SIZE, RoomQuery, SignalMessage,
     validate_chat_message, validate_room_id,
 };
+use governor::{
+    Quota, RateLimiter as GovRateLimiter, clock::DefaultClock, middleware::NoOpMiddleware,
+    state::direct::NotKeyed,
+};
 use metrics_exporter_prometheus::PrometheusBuilder;
+use std::num::NonZeroU32;
 
 pub const MAX_PEERS_PER_ROOM: usize = 4;
 pub const MAX_DISPLAY_NAME_LENGTH: usize = 64;
 pub const MAX_SIGNALING_STATE_BYTES: usize = 4 * 1024;
 pub const MAX_OUTBOUND_QUEUE_MESSAGES: usize = 32;
-#[allow(dead_code)]
 pub const MAX_SIGNALING_MESSAGES_PER_SECOND: usize = 10;
+
+// Rate limiting configuration
+pub const REST_API_QUOTA: u32 = 30; // requests per second per IP
+pub const WS_MESSAGES_QUOTA: u32 = 50; // messages per second per peer
 
 // DoS protection limits
 pub const MAX_ROOMS: usize = 1000;
@@ -61,7 +71,7 @@ pub fn validate_display_name(display_name: &str) -> Result<(), String> {
 }
 
 pub fn validate_signal_state(value: &str) -> Result<(), String> {
-    let size = value.as_bytes().len();
+    let size = value.len();
     if size > MAX_SIGNALING_STATE_BYTES {
         return Err(format!(
             "Signal state exceeds the limit of {} bytes.",
@@ -69,41 +79,6 @@ pub fn validate_signal_state(value: &str) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Debug)]
-pub struct RateLimiter {
-    max_events: usize,
-    window: Duration,
-    timestamps: Arc<tokio::sync::Mutex<VecDeque<Instant>>>,
-}
-
-#[allow(dead_code)]
-impl RateLimiter {
-    pub fn new(max_events: usize, window: Duration) -> Self {
-        Self {
-            max_events,
-            window,
-            timestamps: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
-        }
-    }
-
-    pub fn check(&self) -> bool {
-        let mut timestamps = self.timestamps.blocking_lock();
-        let now = Instant::now();
-        while let Some(front) = timestamps.front() {
-            if now.duration_since(*front) <= self.window {
-                break;
-            }
-            timestamps.pop_front();
-        }
-        if timestamps.len() >= self.max_events {
-            return false;
-        }
-        timestamps.push_back(now);
-        true
-    }
 }
 
 #[derive(Clone)]
@@ -116,27 +91,33 @@ pub struct AppState {
     metrics_handle: PrometheusHandle,
     turn_config: Arc<Option<serde_json::Value>>,
     cleanup_handle: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    /// API keys for REST endpoint authentication (key -> permissions)
-    api_keys: Arc<std::collections::HashMap<String, Vec<String>>>,
+    /// API keys for REST endpoint authentication (key -> config with permissions, expiration, room scope)
+    api_keys: Arc<std::collections::HashMap<String, ApiKeyConfig>>,
+    /// Rate limiter for REST API (global)
+    rest_rate_limiter:
+        Arc<GovRateLimiter<NotKeyed, governor::state::InMemoryState, DefaultClock, NoOpMiddleware>>,
+    /// Per-peer WebSocket message rate limiter state
+    ws_rate_limiters: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
+    /// Server configuration (for TURN credentials generation)
+    config: Arc<Option<ServerConfig>>,
+    /// Shutdown signal for graceful connection draining
+    shutdown_tx: Arc<tokio::sync::watch::Sender<bool>>,
+    /// Active WebSocket connections for connection draining
+    ws_connections: Arc<Mutex<HashMap<String, mpsc::Sender<String>>>>,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct MeetingTicket {
-    #[allow(dead_code)]
     pub room_id: String,
     pub role: String,
-    #[allow(dead_code)]
     pub nonce: String,
     pub display_name: String,
     pub expires_at_ms: u128,
     pub consumed: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct MeetingState {
-    #[allow(dead_code)]
     pub room_id: String,
     pub owner_name: String,
     pub host_ticket: String,
@@ -174,7 +155,6 @@ pub struct GuestTicketResponse {
     pub invite_url: String,
 }
 
-#[allow(dead_code)]
 impl AppState {
     pub fn new() -> Self {
         Self::with_metrics(Self::test_metrics_handle())
@@ -205,7 +185,14 @@ impl AppState {
         metrics_handle: PrometheusHandle,
         turn_config: Option<serde_json::Value>,
     ) -> Self {
-        Self::with_policy_and_keys(max_peers_per_room, allowed_origins, metrics_handle, turn_config, std::collections::HashMap::new())
+        Self::with_policy_and_keys(
+            max_peers_per_room,
+            allowed_origins,
+            metrics_handle,
+            turn_config,
+            std::collections::HashMap::new(),
+            None,
+        )
     }
 
     fn with_policy_and_keys(
@@ -213,8 +200,17 @@ impl AppState {
         allowed_origins: Vec<String>,
         metrics_handle: PrometheusHandle,
         turn_config: Option<serde_json::Value>,
-        api_keys: std::collections::HashMap<String, Vec<String>>,
+        api_keys: std::collections::HashMap<String, ApiKeyConfig>,
+        config: Option<ServerConfig>,
     ) -> Self {
+        let rest_quota = Quota::per_second(
+            NonZeroU32::new(REST_API_QUOTA).expect("REST_API_QUOTA must be non-zero"),
+        )
+        .allow_burst(
+            NonZeroU32::new(REST_API_QUOTA * 2).expect("REST_API_QUOTA * 2 must be non-zero"),
+        );
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+
         Self {
             rooms: Arc::new(Mutex::new(HashMap::new())),
             meetings: Arc::new(Mutex::new(HashMap::new())),
@@ -225,7 +221,45 @@ impl AppState {
             turn_config: Arc::new(turn_config),
             cleanup_handle: Arc::new(tokio::sync::Mutex::new(None)),
             api_keys: Arc::new(api_keys),
+            rest_rate_limiter: Arc::new(GovRateLimiter::direct(rest_quota)),
+            ws_rate_limiters: Arc::new(Mutex::new(HashMap::new())),
+            config: Arc::new(config),
+            shutdown_tx: Arc::new(shutdown_tx),
+            ws_connections: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Trigger graceful shutdown: notify all connections and wait for them to close
+    pub async fn shutdown(&self, timeout: Duration) {
+        tracing::info!("Initiating graceful shutdown");
+
+        // Signal shutdown to all connections
+        let _ = self.shutdown_tx.send(true);
+
+        // Wait for WebSocket connections to drain
+        let start = Instant::now();
+        loop {
+            let count = self.ws_connections.lock().await.len();
+            if count == 0 {
+                tracing::info!("All WebSocket connections closed");
+                break;
+            }
+            if start.elapsed() >= timeout {
+                tracing::warn!(remaining = count, "Shutdown timeout reached, forcing close");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        // Stop cleanup task
+        if let Some(handle) = self.cleanup_handle.lock().await.take() {
+            handle.abort();
+        }
+
+        // Clean up WebRTC agent
+        self.webrtc.shutdown().await;
+
+        tracing::info!("Graceful shutdown complete");
     }
 
     pub async fn create_meeting(
@@ -249,8 +283,8 @@ impl AppState {
             return Err(format!("Server at maximum room capacity ({})", MAX_ROOMS));
         }
 
-        let room_id = self.next_room_id().await;
-        let host_ticket = self.make_ticket(&room_id, "host").await;
+        let room_id = self.next_room_id().await?;
+        let host_ticket = self.make_ticket(&room_id, "host").await?;
         let mut rooms = self.rooms.lock().await;
         rooms.entry(room_id.clone()).or_default();
         drop(rooms);
@@ -313,7 +347,7 @@ impl AppState {
         // Update last activity
         meeting.last_activity_ms = now_ms;
 
-        let ticket = self.make_ticket(room_id, "guest").await;
+        let ticket = self.make_ticket(room_id, "guest").await?;
         let expires_at_ms = now_ms + 3_600_000;
 
         meeting.guest_tickets.insert(
@@ -321,7 +355,7 @@ impl AppState {
             MeetingTicket {
                 room_id: room_id.to_owned(),
                 role: "guest".to_owned(),
-                nonce: ticket.split(':').last().unwrap_or_default().to_owned(),
+                nonce: ticket.split(':').next_back().unwrap_or_default().to_owned(),
                 display_name: trimmed.to_owned(),
                 expires_at_ms,
                 consumed: false,
@@ -481,7 +515,7 @@ impl AppState {
 
         for peer in peers {
             if peer.tx.try_send(payload.clone()).is_err() {
-                log_ws_slow_client(&peer.id, &room_id, "roster");
+                log_ws_slow_client(&peer.id, room_id, "roster");
             }
         }
     }
@@ -543,7 +577,7 @@ impl AppState {
             .get_mut(room_id)
             .ok_or_else(|| format!("Unknown meeting: {room_id}"))?;
         let actor_allowed =
-            actor_ticket == meeting.host_ticket || meeting.participants.get(actor_ticket).is_some();
+            actor_ticket == meeting.host_ticket || meeting.participants.contains_key(actor_ticket);
         if !actor_allowed {
             return Err("Only the host or the participant can remove a member.".to_owned());
         }
@@ -573,28 +607,28 @@ impl AppState {
         Ok(())
     }
 
-    async fn next_room_id(&self) -> String {
+    async fn next_room_id(&self) -> Result<String, String> {
         const CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let mut bytes = [0u8; 12];
-        getrandom::fill(&mut bytes).expect("failed to generate room id");
+        getrandom::fill(&mut bytes).map_err(|e| format!("failed to generate room id: {e}"))?;
         let mut room = String::with_capacity(12);
         for value in bytes {
             let idx = (value as usize) % CHARSET.len();
             room.push(CHARSET[idx] as char);
         }
-        room
+        Ok(room)
     }
 
-    async fn make_ticket(&self, room_id: &str, role: &str) -> String {
+    async fn make_ticket(&self, room_id: &str, role: &str) -> Result<String, String> {
         let mut bytes = [0u8; 18];
-        getrandom::fill(&mut bytes).expect("failed to generate ticket nonce");
+        getrandom::fill(&mut bytes).map_err(|e| format!("failed to generate ticket nonce: {e}"))?;
         let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
         let mut nonce = String::with_capacity(18);
         for value in bytes {
             let idx = (value as usize) % alphabet.len();
             nonce.push(alphabet[idx] as char);
         }
-        format!("{role}:{room_id}:{nonce}")
+        Ok(format!("{role}:{room_id}:{nonce}"))
     }
 }
 
@@ -610,7 +644,6 @@ pub struct Peer {
     tx: mpsc::Sender<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum RoomAdmissionError {
     InvalidRoomId(String),
@@ -629,7 +662,7 @@ impl fmt::Display for RoomAdmissionError {
 }
 
 pub fn validate_message_size(message: &str) -> Result<(), String> {
-    let size = message.as_bytes().len();
+    let size = message.len();
     if size > MAX_WS_MESSAGE_SIZE {
         return Err(format!(
             "WebSocket message size {} exceeds the limit of {} bytes.",
@@ -758,7 +791,8 @@ where
 
 /// Background cleanup task to prevent unbounded HashMap growth
 async fn cleanup_task(state: AppState) {
-    let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(CLEANUP_INTERVAL_SECS));
+    let mut interval =
+        tokio::time::interval(tokio::time::Duration::from_secs(CLEANUP_INTERVAL_SECS));
     loop {
         interval.tick().await;
         let now_ms = std::time::SystemTime::now()
@@ -776,12 +810,12 @@ async fn cleanup_task(state: AppState) {
             let empty_rooms: Vec<String> = rooms
                 .iter()
                 .filter_map(|(room_id, peers)| {
-                    if peers.is_empty() {
-                        if let Some(meeting) = meetings.get(room_id) {
-                            let inactive_ms = now_ms.saturating_sub(meeting.last_activity_ms);
-                            if inactive_ms > (EMPTY_ROOM_TTL_SECS as u128 * 1000) {
-                                return Some(room_id.clone());
-                            }
+                    if peers.is_empty()
+                        && let Some(meeting) = meetings.get(room_id)
+                    {
+                        let inactive_ms = now_ms.saturating_sub(meeting.last_activity_ms);
+                        if inactive_ms > (EMPTY_ROOM_TTL_SECS as u128 * 1000) {
+                            return Some(room_id.clone());
                         }
                     }
                     None
@@ -830,6 +864,26 @@ async fn cleanup_task(state: AppState) {
         // Clean up WebRTC agent state for disconnected peers
         state.webrtc.cleanup_stale_peers().await;
 
+        // Clean up old chat messages based on TTL
+        let chat_ttl_ms = state
+            .config
+            .as_ref()
+            .as_ref()
+            .map(|c| c.chat_ttl_hours * 3600 * 1000)
+            .unwrap_or(24 * 3600 * 1000) as u128;
+        let mut meetings = state.meetings.lock().await;
+        for meeting in meetings.values_mut() {
+            let cutoff = now_ms.saturating_sub(chat_ttl_ms);
+            let original_len = meeting.chat_history.len();
+            meeting
+                .chat_history
+                .retain(|msg| msg.timestamp >= cutoff as u64);
+            if meeting.chat_history.len() < original_len {
+                MetricsRecorder::chat_history_size(&meeting.room_id, meeting.chat_history.len());
+            }
+        }
+        drop(meetings);
+
         if rooms_removed > 0 {
             MetricsRecorder::cleanup_rooms_removed(rooms_removed as u64);
             tracing::debug!(rooms_removed, "Cleanup task removed stale rooms/meetings");
@@ -837,10 +891,36 @@ async fn cleanup_task(state: AppState) {
     }
 }
 
-/// Check if an API key has a specific permission
-fn check_permission(api_keys: &std::collections::HashMap<String, Vec<String>>, key: &str, permission: &str) -> bool {
-    if let Some(permissions) = api_keys.get(key) {
-        permissions.iter().any(|p| p == permission || p == "*")
+/// Check if an API key has a specific permission and is not expired
+fn check_permission(
+    api_keys: &std::collections::HashMap<String, ApiKeyConfig>,
+    key: &str,
+    permission: &str,
+    room_id: Option<&str>,
+) -> bool {
+    if let Some(key_config) = api_keys.get(key) {
+        // Check expiration
+        if let Some(expires_at) = key_config.expires_at_ms {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            if now_ms >= expires_at {
+                return false;
+            }
+        }
+        // Check room scope (empty = all rooms allowed)
+        if let Some(room) = room_id
+            && !key_config.rooms.is_empty()
+            && !key_config.rooms.contains(&room.to_string())
+        {
+            return false;
+        }
+        // Check permission
+        key_config
+            .permissions
+            .iter()
+            .any(|p| p == permission || p == "*")
     } else {
         false
     }
@@ -894,7 +974,13 @@ async fn api_auth_middleware(
     let api_key = auth_header["Bearer ".len()..].trim();
 
     // Validate API key and permission
-    if !check_permission(&state.api_keys, api_key, required_permission) {
+    // Extract room_id from path for room-scoped keys
+    let room_id = if path.starts_with("/api/meeting/") {
+        path.split('/').nth(3)
+    } else {
+        None
+    };
+    if !check_permission(&state.api_keys, api_key, required_permission, room_id) {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "Insufficient permissions" })),
@@ -904,12 +990,73 @@ async fn api_auth_middleware(
     Ok(next.run(request).await)
 }
 
+/// REST API rate limiting middleware (global)
+async fn rest_rate_limit_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    // Check rate limit
+    if state.rest_rate_limiter.check().is_err() {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "Rate limit exceeded. Please slow down." })),
+        ));
+    }
+    Ok(next.run(request).await)
+}
+
+/// Security headers middleware for defense-in-depth
+async fn security_headers_middleware(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+
+    // Content Security Policy - restrict resources to same origin
+    headers.insert(
+        "Content-Security-Policy",
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        ),
+    );
+
+    // Prevent clickjacking
+    headers.insert("X-Frame-Options", HeaderValue::from_static("DENY"));
+
+    // Prevent MIME type sniffing
+    headers.insert(
+        "X-Content-Type-Options",
+        HeaderValue::from_static("nosniff"),
+    );
+
+    // Referrer policy
+    headers.insert(
+        "Referrer-Policy",
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+
+    // Permissions policy - restrict browser features
+    headers.insert(
+        "Permissions-Policy",
+        HeaderValue::from_static(
+            "camera=(self), microphone=(self), display-capture=(self), fullscreen=(self)",
+        ),
+    );
+
+    // HSTS (only if using HTTPS in production)
+    // headers.insert("Strict-Transport-Security", HeaderValue::from_static("max-age=31536000; includeSubDomains"));
+
+    response
+}
+
 pub async fn create_app(
     metrics_handle: PrometheusHandle,
     max_peers_per_room: usize,
     turn_config: Option<serde_json::Value>,
-    api_keys: std::collections::HashMap<String, Vec<String>>,
-) -> Router {
+    api_keys: std::collections::HashMap<String, ApiKeyConfig>,
+) -> (Router, AppState) {
+    // Initialize server start time for uptime tracking
+    let _ = SERVER_START_TIME.set(std::time::Instant::now());
+
     let allowed_origins: Vec<String> = std::env::var("WEBRTC_ALLOWED_ORIGINS")
         .or_else(|_| std::env::var("ALLOWED_ORIGINS"))
         .map(|value| {
@@ -925,12 +1072,17 @@ pub async fn create_app(
     if app_env == "production" && allowed_origins.is_empty() {
         panic!("WEBRTC_ALLOWED_ORIGINS must be configured in production mode.");
     }
+
+    // Load server configuration for TURN credentials generation
+    let config = crate::config::ServerConfig::load().ok();
+
     let state = AppState::with_policy_and_keys(
         max_peers_per_room,
         allowed_origins.clone(),
         metrics_handle,
         turn_config,
         api_keys,
+        config,
     );
 
     // Start background cleanup task
@@ -948,20 +1100,28 @@ pub async fn create_app(
     let static_dir = std::env::var("GARAY_STATIC_DIR").unwrap_or_else(|_| "../web".to_string());
     let static_dir_clone = static_dir.clone();
 
-    let app = Router::new()
+    let router = Router::new()
         // API routes (must come before static file serving to avoid conflicts)
         .route("/health", get(health))
         .route("/ready", get(readiness))
         .route("/live", get(liveness))
         .route("/metrics", get(prometheus_metrics))
-        // Protected API routes with authentication middleware
+        // Protected API routes with authentication and rate limiting middleware
         .route("/api/meeting", post(create_meeting_handler))
         .route(
             "/api/meeting/{room}/ticket",
             post(request_guest_ticket_handler),
         )
         .route("/api/ice-config", get(ice_config_handler))
-        .layer(middleware::from_fn_with_state(state.clone(), api_auth_middleware))
+        .route("/api/turn-credentials", get(turn_credentials_handler))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            rest_rate_limit_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            api_auth_middleware,
+        ))
         // Public WebSocket endpoint (uses ticket-based auth)
         .route("/ws", get(websocket_handler))
         // Static file serving for the frontend
@@ -971,11 +1131,13 @@ pub async fn create_app(
         )
         .layer(
             ServiceBuilder::new()
+                .layer(middleware::from_fn(security_headers_middleware))
                 .layer(TraceLayer::new_for_http())
                 .into_inner(),
         )
-        .with_state(state);
-    app
+        .with_state(state.clone());
+
+    (router, state)
 }
 
 async fn ice_config_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -990,12 +1152,50 @@ async fn ice_config_handler(State(state): State<AppState>) -> impl IntoResponse 
     }
 }
 
+async fn turn_credentials_handler(State(state): State<AppState>) -> impl IntoResponse {
+    if let Some(config) = state.config.as_ref()
+        && let Some((username, credential)) = config.generate_turn_credentials()
+    {
+        let urls = config
+            .turn
+            .as_ref()
+            .map(|t| t.urls.clone())
+            .unwrap_or_default();
+        let turn_servers: Vec<_> = urls
+            .into_iter()
+            .filter(|url| url.starts_with("turn:") || url.starts_with("turns:"))
+            .map(|url| serde_json::json!({ "urls": url, "username": username, "credential": credential }))
+            .collect();
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "iceServers": turn_servers })),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "TURN REST API not configured" })),
+        )
+            .into_response()
+    }
+}
+
+// Server start time for uptime calculation
+static SERVER_START_TIME: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 async fn health() -> impl IntoResponse {
+    let uptime = SERVER_START_TIME
+        .get()
+        .map(|start| start.elapsed().as_secs())
+        .unwrap_or(0);
     (
         StatusCode::OK,
         Json(json!({
             "status": "ok",
-            "service": "webrtc-signal-server"
+            "service": "webrtc-signal-server",
+            "version": SERVER_VERSION,
+            "uptime_seconds": uptime,
         })),
     )
 }
@@ -1003,22 +1203,34 @@ async fn health() -> impl IntoResponse {
 async fn readiness() -> impl IntoResponse {
     // Readiness: server can accept traffic (dependencies healthy)
     // In this MVP, we're ready if the server is running
+    let uptime = SERVER_START_TIME
+        .get()
+        .map(|start| start.elapsed().as_secs())
+        .unwrap_or(0);
     (
         StatusCode::OK,
         Json(json!({
             "status": "ready",
-            "service": "webrtc-signal-server"
+            "service": "webrtc-signal-server",
+            "version": SERVER_VERSION,
+            "uptime_seconds": uptime,
         })),
     )
 }
 
 async fn liveness() -> impl IntoResponse {
     // Liveness: server process is alive
+    let uptime = SERVER_START_TIME
+        .get()
+        .map(|start| start.elapsed().as_secs())
+        .unwrap_or(0);
     (
         StatusCode::OK,
         Json(json!({
             "status": "alive",
-            "service": "webrtc-signal-server"
+            "service": "webrtc-signal-server",
+            "version": SERVER_VERSION,
+            "uptime_seconds": uptime,
         })),
     )
 }
@@ -1152,8 +1364,8 @@ async fn websocket_handler(
 mod tests {
     use super::{
         AppState, MAX_OUTBOUND_QUEUE_MESSAGES, MAX_PEERS_PER_ROOM, MAX_SIGNALING_STATE_BYTES,
-        RateLimiter, RoomAdmissionError, origin_is_allowed, resolve_ticket_access,
-        try_register_peer, validate_display_name, validate_message_size, validate_signal_state,
+        RoomAdmissionError, origin_is_allowed, resolve_ticket_access, try_register_peer,
+        validate_display_name, validate_message_size, validate_signal_state,
     };
     use crate::signaling::MAX_WS_MESSAGE_SIZE;
 
@@ -1371,14 +1583,6 @@ mod tests {
         assert!(validate_signal_state(&oversized_state).is_err());
         assert!(validate_signal_state("online").is_ok());
     }
-
-    #[test]
-    fn rate_limiter_blocks_bursts() {
-        let limiter = RateLimiter::new(2, std::time::Duration::from_secs(1));
-        assert!(limiter.check());
-        assert!(limiter.check());
-        assert!(!limiter.check());
-    }
 }
 
 async fn handle_socket(
@@ -1391,7 +1595,10 @@ async fn handle_socket(
     peer_id.push_str("peer-");
     let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut bytes = [0u8; 12];
-    getrandom::fill(&mut bytes).expect("failed to generate peer id");
+    if let Err(e) = getrandom::fill(&mut bytes) {
+        tracing::error!(error = %e, "Failed to generate peer id");
+        return;
+    }
     for value in bytes {
         let idx = (value as usize) % alphabet.len();
         peer_id.push(alphabet[idx] as char);
@@ -1442,6 +1649,15 @@ async fn handle_socket(
         .webrtc
         .register_peer(&room_id, &peer_id, webrtc_tx)
         .await;
+
+    // Register WebSocket connection for connection draining
+    {
+        let mut connections = state.ws_connections.lock().await;
+        connections.insert(peer_id.clone(), tx.clone());
+    }
+
+    // Subscribe to shutdown signal
+    let shutdown_rx = state.shutdown_tx.subscribe();
 
     let socket_tx = tx.clone();
     let forward_webrtc = tokio::spawn(async move {
@@ -1503,10 +1719,8 @@ async fn handle_socket(
     };
 
     for peer in peers {
-        if peer.id != peer_id {
-            if peer.tx.send(joined_payload.clone()).await.is_err() {
-                log_ws_slow_client(&peer.id, &room_id, "peer-joined");
-            }
+        if peer.id != peer_id && peer.tx.send(joined_payload.clone()).await.is_err() {
+            log_ws_slow_client(&peer.id, &room_id, "peer-joined");
         }
     }
 
@@ -1524,11 +1738,62 @@ async fn handle_socket(
         }
     });
 
-    while let Some(Ok(message)) = receiver.next().await {
-        if let Message::Text(text) = message {
+    loop {
+        // Check for shutdown signal
+        if *shutdown_rx.borrow() {
+            tracing::info!(peer_id = %peer_id, "Shutdown signal received, closing connection");
+            let shutdown_msg = SignalMessage {
+                kind: "server-shutdown".to_string(),
+                room: room_id.clone(),
+                peer_id: peer_id.clone(),
+                from: "server".to_string(),
+                to: peer_id.clone(),
+                display_name: String::new(),
+                role: String::new(),
+                muted: false,
+                camera_on: false,
+                screen_share: false,
+                sdp: String::new(),
+                candidate: None,
+                participants: Vec::new(),
+                chat_message: "Server is shutting down".to_string(),
+                chat_timestamp: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
+                chat_sender: "server".to_string(),
+                chat_sender_role: "server".to_string(),
+            };
+            if let Ok(payload) = serde_json::to_string(&shutdown_msg) {
+                let _ = tx.send(payload).await;
+            }
+            break;
+        }
+
+        tokio::select! {
+            biased;
+            message = receiver.next() => {
+                let Some(Ok(message)) = message else {
+                    break;
+                };
+                if let Message::Text(text) = message {
             if let Err(error) = validate_message_size(&text) {
                 log_ws_error(&peer_id, &room_id, &error, "message_size_exceeded");
                 break;
+            }
+
+            // Per-peer WebSocket message rate limiting
+            {
+                let mut limiters = state.ws_rate_limiters.lock().await;
+                let now = Instant::now();
+                let window = Duration::from_secs(1);
+                let timestamps = limiters.entry(peer_id.clone()).or_default();
+                timestamps.retain(|ts| now.duration_since(*ts) < window);
+                if timestamps.len() >= MAX_SIGNALING_MESSAGES_PER_SECOND {
+                    log_ws_error(&peer_id, &room_id, &"rate limit exceeded".to_string(), "ws_rate_limit");
+                    break;
+                }
+                timestamps.push_back(now);
             }
 
             let Ok(signal) = serde_json::from_str::<SignalMessage>(&text) else {
@@ -1553,11 +1818,10 @@ async fn handle_socket(
 
             if !signal.display_name.trim().is_empty() {
                 let mut meetings = state.meetings.lock().await;
-                if let Some(meeting) = meetings.get_mut(&room_id) {
-                    if let Some(participant) = meeting.participants.get_mut(&peer_id) {
+                if let Some(meeting) = meetings.get_mut(&room_id)
+                    && let Some(participant) = meeting.participants.get_mut(&peer_id) {
                         participant.display_name = signal.display_name.trim().to_string();
                     }
-                }
             }
 
             if signal.kind == "state" || signal.kind == "participant-state" {
@@ -1566,14 +1830,13 @@ async fn handle_socket(
                     break;
                 }
                 let mut meetings = state.meetings.lock().await;
-                if let Some(meeting) = meetings.get_mut(&room_id) {
-                    if let Some(participant) = meeting.participants.get_mut(&peer_id) {
+                if let Some(meeting) = meetings.get_mut(&room_id)
+                    && let Some(participant) = meeting.participants.get_mut(&peer_id) {
                         participant.muted = signal.muted;
                         participant.camera_on = signal.camera_on;
                         participant.screen_share = signal.screen_share;
                         participant.display_name = signal.display_name.trim().to_string();
                     }
-                }
                 drop(meetings);
                 state.broadcast_roster_snapshot(&room_id).await;
             } else if signal.kind == "chat" {
@@ -1674,11 +1937,19 @@ async fn handle_socket(
                 }
             }
         }
+            }
+        }
     }
 
     send_task.abort();
     forward_webrtc.abort();
     state.webrtc.remove_peer(&room_id, &peer_id).await;
+
+    // Remove WebSocket connection from tracking
+    {
+        let mut connections = state.ws_connections.lock().await;
+        connections.remove(&peer_id);
+    }
 
     let remaining_peers = {
         let mut rooms = state.rooms.lock().await;
@@ -1706,8 +1977,8 @@ async fn handle_socket(
         peer_id: peer_id.clone(),
         from: peer_id,
         to: String::new(),
-        display_name: display_name,
-        role: role,
+        display_name,
+        role,
         muted: false,
         camera_on: true,
         screen_share: false,

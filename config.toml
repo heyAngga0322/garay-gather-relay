@@ -3,4 +3,4 @@ max_peers_per_room = 4
 log_format = "json"
 log_level = "info"
 
-api_keys = { "test-key" = ["meeting:create", "meeting:tickets", "ice:config"] }
+api_keys = { "test-key" = { permissions = ["meeting:create", "meeting:tickets", "ice:config"] } }

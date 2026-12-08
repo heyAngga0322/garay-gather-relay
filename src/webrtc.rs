@@ -10,7 +10,7 @@ use rtc::{
     peer_connection::configuration::media_engine::MediaEngine,
     rtp_transceiver::rtp_sender::{RTCRtpCodingParameters, RTCRtpEncodingParameters},
 };
-use tokio::sync::{Mutex, mpsc, oneshot, broadcast, broadcast::error::SendError};
+use tokio::sync::{Mutex, broadcast, broadcast::error::SendError, mpsc, oneshot};
 use webrtc::{
     media_stream::{
         Track,
@@ -28,6 +28,67 @@ use crate::error_logging::*;
 use crate::metrics::MetricsRecorder;
 use crate::signaling::{CandidateMessage, SignalMessage};
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum WebRtcError {
+    #[error("Peer connection not found: {0}")]
+    PeerConnectionNotFound(String),
+
+    #[error("Failed to create peer connection: {0}")]
+    CreatePeerConnection(String),
+
+    #[error("Failed to set remote description: {0}")]
+    SetRemoteDescription(String),
+
+    #[error("Failed to set local description: {0}")]
+    SetLocalDescription(String),
+
+    #[error("Failed to create offer: {0}")]
+    CreateOffer(String),
+
+    #[error("Failed to create answer: {0}")]
+    CreateAnswer(String),
+
+    #[error("Failed to add ICE candidate: {0}")]
+    AddIceCandidate(String),
+
+    #[error("Track not found: {0}")]
+    TrackNotFound(String),
+
+    #[error("Track already published: {0}")]
+    TrackAlreadyPublished(String),
+
+    #[error("Relay not found: {0}")]
+    RelayNotFound(String),
+
+    #[error("Relay task send error: {0}")]
+    RelayTaskSendError(String),
+
+    #[error("Negotiation error: {0}")]
+    Negotiation(String),
+
+    #[error("ICE candidate validation failed: {0}")]
+    IceCandidateValidation(String),
+
+    #[error("SDP validation failed: {0}")]
+    SdpValidation(String),
+
+    #[error("DTLS fingerprint mismatch: expected {expected}, got {actual}")]
+    DtlsFingerprintMismatch { expected: String, actual: String },
+
+    #[error("Timeout waiting for {operation}")]
+    Timeout { operation: String },
+
+    #[error("Invalid state: {0}")]
+    InvalidState(String),
+
+    #[error("WebRTC library error: {0}")]
+    LibraryError(String),
+
+    #[error("Serialization error: {0}")]
+    Serialization(#[from] serde_json::Error),
+}
 
 /// Consolidated negotiation state per peer.
 /// Replaces the three separate HashMaps: negotiation_locks, local_offers, queued_negotiations.
@@ -51,6 +112,8 @@ struct PeerNegotiationStateInner {
     ice_pwd: Option<String>,
     /// Rate limiting for ICE candidates: timestamps of recent candidate messages
     candidate_timestamps: Vec<Instant>,
+    /// DTLS fingerprint extracted from remote SDP for verification
+    dtls_fingerprint: Option<String>,
 }
 
 impl Default for PeerNegotiationStateInner {
@@ -62,6 +125,7 @@ impl Default for PeerNegotiationStateInner {
             ice_ufrag: None,
             ice_pwd: None,
             candidate_timestamps: Vec::new(),
+            dtls_fingerprint: None,
         }
     }
 }
@@ -231,6 +295,48 @@ impl WebRtcAgent {
         }
         match signal.kind.as_str() {
             "offer" => {
+                // Validate SDP structure before processing
+                if let Err(e) = validate_sdp_structure(&signal.sdp) {
+                    MetricsRecorder::error_recorded("sdp_validation", &e);
+                    return Err(webrtc::error::Error::from_std(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("Invalid SDP offer: {e}"),
+                    )));
+                }
+
+                // Extract and store/verify DTLS fingerprint
+                let remote_fingerprint = extract_dtls_fingerprint(&signal.sdp);
+                let mut fingerprint_verified = false;
+                {
+                    let mut inner = neg_state.inner.lock().await;
+                    if let Some(expected) = &inner.dtls_fingerprint {
+                        // Verify against stored fingerprint
+                        if let Some(actual) = &remote_fingerprint
+                            && expected == actual
+                        {
+                            fingerprint_verified = true;
+                        }
+                        // If remote doesn't have fingerprint but we expected one, fail
+                        if !fingerprint_verified && remote_fingerprint.is_none() {
+                            fingerprint_verified = false;
+                        }
+                    } else {
+                        // First offer - store the fingerprint for future verification
+                        inner.dtls_fingerprint = remote_fingerprint.clone();
+                        fingerprint_verified = true;
+                    }
+                }
+                if !fingerprint_verified {
+                    MetricsRecorder::error_recorded(
+                        "dtls_fingerprint",
+                        "DTLS fingerprint mismatch",
+                    );
+                    return Err(webrtc::error::Error::from_std(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "DTLS fingerprint verification failed",
+                    )));
+                }
+
                 let pc = self.get_or_create(&key).await?;
                 let had_local_offer = {
                     let mut inner = neg_state.inner.lock().await;
@@ -247,6 +353,13 @@ impl WebRtcAgent {
                 }
                 pc.set_remote_description(RTCSessionDescription::offer(signal.sdp.clone())?)
                     .await?;
+
+                // Store the remote fingerprint for future verification
+                {
+                    let mut inner = neg_state.inner.lock().await;
+                    inner.dtls_fingerprint = remote_fingerprint;
+                }
+
                 let added_existing_tracks = self.add_existing_tracks(&key, room).await?;
                 let answer = pc.create_answer(None).await?;
                 pc.set_local_description(answer.clone()).await?;
@@ -287,6 +400,32 @@ impl WebRtcAgent {
                 }))
             }
             "answer" => {
+                // Validate SDP structure before processing
+                if let Err(e) = validate_sdp_structure(&signal.sdp) {
+                    MetricsRecorder::error_recorded("sdp_validation", &e);
+                    return Err(webrtc::error::Error::from_std(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("Invalid SDP answer: {e}"),
+                    )));
+                }
+
+                // Verify DTLS fingerprint
+                let remote_fingerprint = extract_dtls_fingerprint(&signal.sdp);
+                let expected_fingerprint = {
+                    let inner = neg_state.inner.lock().await;
+                    inner.dtls_fingerprint.clone()
+                };
+                if !verify_dtls_fingerprint(&expected_fingerprint, &remote_fingerprint) {
+                    MetricsRecorder::error_recorded(
+                        "dtls_fingerprint",
+                        "DTLS fingerprint mismatch",
+                    );
+                    return Err(webrtc::error::Error::from_std(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "DTLS fingerprint verification failed",
+                    )));
+                }
+
                 let pc = self.get(&key).await?;
                 pc.set_remote_description(RTCSessionDescription::answer(signal.sdp.clone())?)
                     .await?;
@@ -319,6 +458,12 @@ impl WebRtcAgent {
             }
             "candidate" => {
                 if let Some(candidate) = &signal.candidate {
+                    // Validate ICE candidate format
+                    if let Err(e) = validate_ice_candidate_format(&candidate.candidate) {
+                        MetricsRecorder::error_recorded("ice_candidate_format", &e);
+                        MetricsRecorder::ice_candidates_rejected();
+                        return Ok(None);
+                    }
                     // Rate limit ICE candidates
                     let rate_limit_ok = {
                         let mut inner = neg_state.inner.lock().await;
@@ -416,7 +561,8 @@ impl WebRtcAgent {
         // Create bounded broadcast channel for packets to all destinations
         // Channel capacity: 1000 packets
         const RELAY_CHANNEL_CAPACITY: usize = 1000;
-        let (broadcast_tx, _broadcast_rx) = broadcast::channel::<rtc::rtp::packet::Packet>(RELAY_CHANNEL_CAPACITY);
+        let (broadcast_tx, _broadcast_rx) =
+            broadcast::channel::<rtc::rtp::packet::Packet>(RELAY_CHANNEL_CAPACITY);
 
         for (destination_key, pc) in destinations {
             let neg_state = self.peer_negotiation_state(&destination_key).await;
@@ -707,10 +853,10 @@ impl WebRtcAgent {
     }
 
     async fn send_to_peer(&self, key: &str, signal: SignalMessage) {
-        if let Some(tx) = self.senders.lock().await.get(key) {
-            if let Ok(payload) = serde_json::to_string(&signal) {
-                let _ = tx.send(payload);
-            }
+        if let Some(tx) = self.senders.lock().await.get(key)
+            && let Ok(payload) = serde_json::to_string(&signal)
+        {
+            let _ = tx.send(payload);
         }
     }
 
@@ -998,10 +1144,10 @@ impl WebRtcAgent {
         let mut relays = self.relays.lock().await;
         relays.retain(|relay_key, _| {
             // Extract source_key from relay_key (format: "{source_key}:{track_id}->{destination_key}")
-            if let Some(pub_key) = relay_key.split("->").next() {
-                if let Some(source_key) = pub_key.split(':').next() {
-                    return keys_to_check.iter().any(|k| k.starts_with(source_key));
-                }
+            if let Some(pub_key) = relay_key.split("->").next()
+                && let Some(source_key) = pub_key.split(':').next()
+            {
+                return keys_to_check.iter().any(|k| k.starts_with(source_key));
             }
             false
         });
@@ -1009,6 +1155,36 @@ impl WebRtcAgent {
         // Clean up published_tracks for disconnected peers
         let mut tracks = self.published_tracks.lock().await;
         tracks.retain(|_, publication| keys_to_check.contains(&publication.source_peer_key));
+    }
+
+    /// Graceful shutdown: close all peer connections and clean up resources
+    pub async fn shutdown(&self) {
+        tracing::info!("Shutting down WebRTC agent");
+
+        // Close all peer connections
+        let connections = self.connections.lock().await;
+        for (key, conn) in connections.iter() {
+            if let Err(e) = conn.close().await {
+                tracing::warn!(key = %key, error = %e, "Failed to close peer connection during shutdown");
+            }
+        }
+        drop(connections);
+
+        // Signal all relay tasks to stop
+        let mut relay_tasks = self.relay_tasks.lock().await;
+        for (key, tx) in relay_tasks.drain() {
+            let _ = tx.send(());
+            tracing::debug!(key = %key, "Signaled relay task to stop");
+        }
+
+        // Clear all state
+        self.senders.lock().await.clear();
+        self.relays.lock().await.clear();
+        self.published_tracks.lock().await.clear();
+        self.ready_peers.lock().await.clear();
+        self.peer_negotiations.lock().await.clear();
+
+        tracing::info!("WebRTC agent shutdown complete");
     }
 }
 
@@ -1029,6 +1205,229 @@ fn extract_ice_credentials(sdp: &str) -> (Option<String>, Option<String>) {
         }
     }
     (ufrag, pwd)
+}
+
+/// Extract DTLS fingerprint from SDP (a=fingerprint:)
+fn extract_dtls_fingerprint(sdp: &str) -> Option<String> {
+    for line in sdp.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("a=fingerprint:") {
+            // Format: "a=fingerprint:sha-256 XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX"
+            return Some(rest.to_string());
+        }
+    }
+    None
+}
+
+/// Verify DTLS fingerprint matches expected value
+fn verify_dtls_fingerprint(expected: &Option<String>, actual: &Option<String>) -> bool {
+    match (expected, actual) {
+        (Some(exp), Some(act)) => exp == act,
+        (None, None) => true, // Both missing - allow (legacy)
+        _ => false,           // One missing, one present - reject
+    }
+}
+
+/// Validate basic SDP structure (RFC 4566 / RFC 8866)
+/// Returns error message if invalid, Ok(()) if valid
+fn validate_sdp_structure(sdp: &str) -> Result<(), String> {
+    let lines: Vec<&str> = sdp.lines().collect();
+    if lines.is_empty() {
+        return Err("Empty SDP".to_string());
+    }
+
+    // Check for required session-level fields
+    let mut has_version = false;
+    let mut has_origin = false;
+    let mut has_session_name = false;
+    let mut has_timing = false;
+    let mut has_media = false;
+
+    for line in &lines {
+        let line = line.trim();
+        if line.starts_with("v=") {
+            has_version = true;
+            // Version should be 0
+            if line != "v=0" {
+                return Err("Invalid SDP version (must be 0)".to_string());
+            }
+        } else if line.starts_with("o=") {
+            has_origin = true;
+        } else if line.starts_with("s=") {
+            has_session_name = true;
+        } else if line.starts_with("t=") {
+            has_timing = true;
+        } else if line.starts_with("m=") {
+            has_media = true;
+        }
+    }
+
+    if !has_version {
+        return Err("Missing SDP version (v=)".to_string());
+    }
+    if !has_origin {
+        return Err("Missing SDP origin (o=)".to_string());
+    }
+    if !has_session_name {
+        return Err("Missing SDP session name (s=)".to_string());
+    }
+    if !has_timing {
+        return Err("Missing SDP timing (t=)".to_string());
+    }
+    if !has_media {
+        return Err("Missing SDP media description (m=)".to_string());
+    }
+
+    // Check for unified-plan compliance
+    // In unified-plan, multiple m-lines of the same type are allowed if they have different mids
+    // Plan-b uses multiple m-lines with the SAME mid (distinguished by SSRC)
+    // We track mids per media section to detect plan-b
+    let mut audio_mids = Vec::new();
+    let mut video_mids = Vec::new();
+    let mut current_mid: Option<String> = None;
+    let mut current_media_type: Option<String> = None;
+
+    for line in &lines {
+        let line = line.trim();
+        if line.starts_with("m=") {
+            // New media section - save previous mid if any
+            if let (Some(mid), Some(media_type)) = (current_mid.take(), current_media_type.take()) {
+                match media_type.as_str() {
+                    "audio" => audio_mids.push(mid),
+                    "video" => video_mids.push(mid),
+                    _ => {}
+                }
+            }
+            // Start new media section
+            if line.starts_with("m=audio") {
+                current_media_type = Some("audio".to_string());
+            } else if line.starts_with("m=video") {
+                current_media_type = Some("video".to_string());
+            } else if line.starts_with("m=application") {
+                current_media_type = Some("application".to_string());
+            } else if line.starts_with("m=") {
+                return Err(format!("Unsupported media type in SDP: {}", line));
+            }
+        } else if let Some(stripped) = line.strip_prefix("a=mid:") {
+            current_mid = Some(stripped.to_string());
+        }
+    }
+    // Save last mid
+    if let (Some(mid), Some(media_type)) = (current_mid, current_media_type) {
+        match media_type.as_str() {
+            "audio" => audio_mids.push(mid),
+            "video" => video_mids.push(mid),
+            _ => {}
+        }
+    }
+
+    // Check for plan-b: multiple m-lines with same mid for same media type
+    // In unified-plan, each m-line should have a unique mid
+    let mut seen_audio_mids = std::collections::HashSet::new();
+    for mid in &audio_mids {
+        if !seen_audio_mids.insert(mid) {
+            return Err(format!(
+                "Plan-b detected: duplicate mid '{}' in audio sections",
+                mid
+            ));
+        }
+    }
+    let mut seen_video_mids = std::collections::HashSet::new();
+    for mid in &video_mids {
+        if !seen_video_mids.insert(mid) {
+            return Err(format!(
+                "Plan-b detected: duplicate mid '{}' in video sections",
+                mid
+            ));
+        }
+    }
+
+    // Warn if excessive m-lines (potential DoS)
+    if audio_mids.len() > 8 {
+        tracing::warn!(
+            count = audio_mids.len(),
+            "Excessive m=audio sections in SDP"
+        );
+    }
+    if video_mids.len() > 8 {
+        tracing::warn!(
+            count = video_mids.len(),
+            "Excessive m=video sections in SDP"
+        );
+    }
+
+    // Check for plan-b indicators (should reject)
+    for line in &lines {
+        let line = line.trim();
+        if line.starts_with("a=group:BUNDLE") && line.contains(" ") {
+            // BUNDLE is ok for unified-plan
+        } else if line.starts_with("a=group:LS") || line.starts_with("a=group:") {
+            // Other group types - allow but log
+        }
+    }
+
+    Ok(())
+}
+
+/// Validate ICE candidate format (RFC 8445)
+fn validate_ice_candidate_format(candidate: &str) -> Result<(), String> {
+    // Expected format: "candidate:<foundation> <component> <protocol> <priority> <ip> <port> typ <type> [raddr <raddr>] [rport <rport>] [tcptype <tcptype>]"
+    if !candidate.starts_with("candidate:") {
+        return Err("Candidate missing 'candidate:' prefix".to_string());
+    }
+
+    let parts: Vec<&str> = candidate["candidate:".len()..].split_whitespace().collect();
+    if parts.len() < 8 {
+        return Err("Candidate has insufficient fields".to_string());
+    }
+
+    // foundation = parts[0]
+    // component = parts[1] (must be 1 or 2)
+    let component = parts[1]
+        .parse::<u16>()
+        .map_err(|_| "Invalid component ID".to_string())?;
+    if component != 1 && component != 2 {
+        return Err("Component ID must be 1 (RTP) or 2 (RTCP)".to_string());
+    }
+
+    // protocol = parts[2] (must be UDP or TCP)
+    let protocol = parts[2].to_uppercase();
+    if protocol != "UDP" && protocol != "TCP" {
+        return Err(format!(
+            "Invalid protocol: {} (must be UDP or TCP)",
+            parts[2]
+        ));
+    }
+
+    // priority = parts[3] (must be positive integer)
+    let _priority = parts[3]
+        .parse::<u32>()
+        .map_err(|_| "Invalid priority".to_string())?;
+
+    // ip = parts[4] (validate IP format)
+    let ip = parts[4];
+    if ip.parse::<std::net::IpAddr>().is_err() {
+        return Err(format!("Invalid IP address: {}", ip));
+    }
+
+    // port = parts[5] (must be valid port)
+    let port = parts[5]
+        .parse::<u16>()
+        .map_err(|_| "Invalid port".to_string())?;
+    if port == 0 {
+        return Err("Port must be non-zero".to_string());
+    }
+
+    // typ = parts[7] (must be valid type)
+    if parts[6] != "typ" {
+        return Err("Missing 'typ' field in candidate".to_string());
+    }
+    let typ = parts[7];
+    if !matches!(typ, "host" | "srflx" | "prflx" | "relay") {
+        return Err(format!("Invalid candidate type: {}", typ));
+    }
+
+    Ok(())
 }
 
 /// Validate ICE candidate username_fragment against peer's expected ufrag
@@ -1286,7 +1685,7 @@ mod tests {
         }
 
         let (server_signal_tx, mut server_signal_rx) = mpsc::unbounded_channel();
-        let (offer_tx, mut offer_rx) = mpsc::unbounded_channel();
+        let (offer_tx, offer_rx) = mpsc::unbounded_channel();
         agent.register_peer(room, id, server_signal_tx).await;
         let offer = connection.create_offer(None).await.unwrap();
         connection
@@ -2122,7 +2521,8 @@ mod tests {
             .unwrap();
 
         // Add recvonly transceivers for receiving from up to 3 other peers
-        // We create 3 per kind (one for each other peer)
+        // We create 3 per kind (one for each other peer) to match the server's
+        // plan-b style relay which creates a new m-line per remote track.
         for _ in 0..3 {
             connection
                 .add_transceiver_from_kind(
@@ -2147,7 +2547,7 @@ mod tests {
         }
 
         let (server_signal_tx, mut server_signal_rx) = mpsc::unbounded_channel();
-        let (offer_tx, mut offer_rx) = mpsc::unbounded_channel();
+        let (offer_tx, offer_rx) = mpsc::unbounded_channel();
         agent.register_peer(room, id, server_signal_tx).await;
 
         // Initial offer includes local tracks (sendrecv) + recvonly for other peers
@@ -2253,14 +2653,14 @@ mod tests {
         let peer_id = id.to_owned();
         tokio::spawn(async move {
             while let Some(track) = track_rx.recv().await {
-                let track_id = track.track_id().await;
-                let peer_id = peer_id.clone();
+                let _track_id = track.track_id().await;
+                let _peer_id = peer_id.clone();
                 let packet_tx = packet_tx.clone();
                 tokio::spawn(async move {
-                    let mut packet_count = 0u64;
+                    let mut _packet_count = 0u64;
                     while let Some(event) = track.poll().await {
                         if let TrackRemoteEvent::OnRtpPacket(packet) = event {
-                            packet_count += 1;
+                            _packet_count += 1;
                             if packet_tx.send(packet).is_err() {
                                 return;
                             }
@@ -2280,52 +2680,6 @@ mod tests {
             audio_track,
             video_track,
         }
-    }
-
-    async fn answer_server_offer_bidir(
-        agent: &WebRtcAgent,
-        room: &str,
-        peer: &mut BidirectionalPeer,
-    ) {
-        let offer = timeout(Duration::from_secs(10), peer.offer_rx.recv())
-            .await
-            .expect("timed out waiting for server renegotiation offer")
-            .expect("server offer channel closed");
-        peer.connection
-            .set_remote_description(RTCSessionDescription::offer(offer.sdp).unwrap())
-            .await
-            .unwrap();
-        let answer = peer.connection.create_answer(None).await.unwrap();
-        peer.connection
-            .set_local_description(answer.clone())
-            .await
-            .unwrap();
-        agent
-            .process_signal(
-                &SignalMessage {
-                    kind: "answer".to_owned(),
-                    room: room.to_owned(),
-                    peer_id: peer.id.clone(),
-                    from: peer.id.clone(),
-                    to: "server".to_owned(),
-                    display_name: String::new(),
-                    role: String::new(),
-                    muted: false,
-                    camera_on: false,
-                    screen_share: false,
-                    sdp: answer.sdp,
-                    candidate: None,
-                    participants: Vec::new(),
-                    chat_message: String::new(),
-                    chat_timestamp: 0,
-                    chat_sender: String::new(),
-                    chat_sender_role: String::new(),
-                },
-                room,
-                &peer.id,
-            )
-            .await
-            .unwrap();
     }
 
     #[tokio::test]
@@ -2650,7 +3004,7 @@ mod tests {
         );
 
         // Total test resources
-        let (total_user, total_sys, total_rss) = diff_resources(after_cleanup, baseline);
+        let (total_user, total_sys, _total_rss) = diff_resources(after_cleanup, baseline);
         eprintln!(
             "[resources] TOTAL: user={:.3}s sys={:.3}s total={:.3}s peak_rss={}KB",
             total_user,

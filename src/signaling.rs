@@ -1,4 +1,32 @@
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum SignalingError {
+    #[error("Invalid message format: {0}")]
+    InvalidFormat(String),
+
+    #[error("Missing required field: {0}")]
+    MissingField(String),
+
+    #[error("Message too large: {0} bytes (max {1})")]
+    MessageTooLarge(usize, usize),
+
+    #[error("Invalid room ID: {0}")]
+    InvalidRoomId(String),
+
+    #[error("Invalid peer ID: {0}")]
+    InvalidPeerId(String),
+
+    #[error("Invalid SDP: {0}")]
+    InvalidSdp(String),
+
+    #[error("Invalid ICE candidate: {0}")]
+    InvalidIceCandidate(String),
+
+    #[error("Serialization error: {0}")]
+    Serialization(#[from] serde_json::Error),
+}
 
 pub const MAX_ROOM_ID_LENGTH: usize = 64;
 pub const MAX_WS_MESSAGE_SIZE: usize = 64 * 1024;

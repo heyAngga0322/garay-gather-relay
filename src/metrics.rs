@@ -1,5 +1,15 @@
 use metrics::{counter, gauge, histogram};
 use std::time::{Duration, Instant};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum MetricsError {
+    #[error("Failed to build metrics exporter: {0}")]
+    BuildError(String),
+
+    #[error("Failed to render metrics: {0}")]
+    RenderError(String),
+}
 
 pub struct MetricsRecorder;
 
