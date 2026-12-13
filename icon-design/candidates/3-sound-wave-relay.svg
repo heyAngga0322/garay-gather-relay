@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Garay — Sound Wave Relay</title>
+  <path id="bg" d="M 601.62 0 c 147.85 0 221.77 0 278.24 28.77 a 263.99 263.99 0 0 1 115.37 115.37 c 28.77 56.47 28.77 130.39 28.77 278.24 L 1024 601.62 c 0 147.85 0 221.77 -28.77 278.24 a 263.99 263.99 0 0 1 -115.37 115.37 c -56.47 28.77 -130.39 28.77 -278.24 28.77 L 422.38 1024 c -147.85 0 -221.77 0 -278.24 -28.77 a 263.99 263.99 0 0 1 -115.37 -115.37 c -28.77 -56.47 -28.77 -130.39 -28.77 -278.24 L 0 422.38 c 0 -147.85 0 -221.77 28.77 -278.24 a 263.99 263.99 0 0 1 115.37 -115.37 c 56.47 -28.77 130.39 -28.77 278.24 -28.77 Z" fill="#2A2A2E"/>
+  <defs>
+    <g id="half">
+      <!-- Three concentric arcs fanning from center, left half -->
+      <path d="M 512 416 c 0 0 64 -48 112 -48 c 48 0 96 48 112 48" fill="none" stroke="#E8E8EA" stroke-width="48" stroke-linecap="round"/>
+      <path d="M 512 512 c 0 0 96 -80 160 -80 c 64 0 128 80 160 80" fill="none" stroke="#E8E8EA" stroke-width="48" stroke-linecap="round"/>
+      <path d="M 512 608 c 0 0 64 -48 112 -48 c 48 0 96 48 112 48" fill="none" stroke="#E8E8EA" stroke-width="48" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <g id="glyph" fill="none" stroke="#E8E8EA" stroke-width="48" stroke-linecap="round">
+    <use href="#half"/>
+    <use href="#half" transform="translate(1024,0) scale(-1,1)"/>
+    <!-- Center point -->
+    <circle cx="512" cy="512" r="24" fill="#E8E8EA"/>
+  </g>
+</svg>

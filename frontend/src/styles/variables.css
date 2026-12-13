@@ -8,8 +8,8 @@
   --line: #3a4740;
   --ink: #f1f5f0;
   --muted: #aab8ae;
-  --accent: #bce36a;
-  --accent-ink: #19220e;
+  --accent: #41B883;
+  --accent-ink: #101513;
   --danger: #ff887b;
   --focus: #f5dc82;
 
@@ -79,8 +79,8 @@
     --line: #c9d1cc;
     --ink: #101513;
     --muted: #5a6a60;
-    --accent: #7aa82e;
-    --accent-ink: #f5f7f6;
+    --accent: #41B883;
+    --accent-ink: #ffffff;
     --danger: #d64535;
     --focus: #b8960e;
   }

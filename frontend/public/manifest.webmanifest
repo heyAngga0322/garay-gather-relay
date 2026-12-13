@@ -1,0 +1,14 @@
+{
+  "name": "Garay — WebRTC SFU",
+  "short_name": "Garay",
+  "description": "A WebRTC SFU (Selective Forwarding Unit) for small-group meetings",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#35495E",
+  "theme_color": "#41B883",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-mask-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

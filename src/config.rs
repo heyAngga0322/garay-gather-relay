@@ -52,6 +52,25 @@ pub struct ServerConfig {
     /// API keys for REST endpoint authentication (key -> permissions)
     #[serde(default)]
     pub api_keys: std::collections::HashMap<String, ApiKeyConfig>,
+    /// UI configuration for Dioxus frontend
+    #[serde(default)]
+    pub ui: UiConfig,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+pub struct UiConfig {
+    #[serde(default = "default_ui_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_ui_title")]
+    pub title: String,
+}
+
+fn default_ui_enabled() -> bool {
+    true
+}
+
+fn default_ui_title() -> String {
+    "Garay".to_string()
 }
 
 fn default_chat_ttl_hours() -> u32 {
@@ -521,6 +540,7 @@ impl Default for ServerConfig {
             log_level: default_log_level(),
             chat_ttl_hours: default_chat_ttl_hours(),
             api_keys: std::collections::HashMap::new(),
+            ui: UiConfig::default(),
         }
     }
 }

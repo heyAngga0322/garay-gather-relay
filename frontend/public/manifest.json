@@ -1,0 +1,41 @@
+{
+  "name": "Garay",
+  "short_name": "Garay",
+  "description": "Gather Relay - Small-group WebRTC meetings",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#35495E",
+  "theme_color": "#41B883",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-mask-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "categories": ["communication", "productivity", "video"],
+  "screenshots": [],
+  "shortcuts": [
+    {
+      "name": "Create Meeting",
+      "short_name": "Create",
+      "description": "Create a new meeting room",
+      "url": "/",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

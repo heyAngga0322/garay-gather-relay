@@ -7,20 +7,32 @@
 //! connection to the server. The server does NOT forward offers/answers between peers.
 //! Instead, each peer negotiates with the server directly.
 
+#[cfg(feature = "native")]
 use futures_util::{SinkExt, StreamExt};
+#[cfg(feature = "native")]
 use metrics_exporter_prometheus::PrometheusHandle;
+#[cfg(feature = "native")]
 use serde_json::{Value, json};
+#[cfg(feature = "native")]
 use serial_test::serial;
+#[cfg(feature = "native")]
 use std::sync::OnceLock;
+#[cfg(feature = "native")]
 use std::time::Duration;
+#[cfg(feature = "native")]
 use tokio::net::TcpListener;
+#[cfg(feature = "native")]
 use tokio::time::timeout;
+#[cfg(feature = "native")]
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+#[cfg(feature = "native")]
 static METRICS_HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
 
+#[cfg(feature = "native")]
 const WS_PATH: &str = "/ws";
 
+#[cfg(feature = "native")]
 /// Get a free port for testing
 fn get_test_addr() -> String {
     // Use port 0 to let OS assign a free port, then get the actual port
@@ -30,6 +42,7 @@ fn get_test_addr() -> String {
     format!("127.0.0.1:{}", addr.port())
 }
 
+#[cfg(feature = "native")]
 /// Test helper to start a test server on a random port
 async fn start_test_server(addr: &str) -> tokio::task::JoinHandle<()> {
     let listener = TcpListener::bind(addr).await.unwrap();
@@ -61,6 +74,7 @@ async fn start_test_server(addr: &str) -> tokio::task::JoinHandle<()> {
     handle
 }
 
+#[cfg(feature = "native")]
 /// Create a meeting and get host ticket
 async fn create_meeting(addr: &str, display_name: &str) -> (String, String) {
     let client = reqwest::Client::new();
@@ -79,6 +93,7 @@ async fn create_meeting(addr: &str, display_name: &str) -> (String, String) {
     )
 }
 
+#[cfg(feature = "native")]
 /// Request a guest ticket
 async fn request_guest_ticket(addr: &str, room_id: &str, display_name: &str) -> String {
     let client = reqwest::Client::new();
@@ -94,6 +109,7 @@ async fn request_guest_ticket(addr: &str, room_id: &str, display_name: &str) -> 
     body["ticket"].as_str().unwrap().to_string()
 }
 
+#[cfg(feature = "native")]
 /// Connect WebSocket with ticket
 async fn connect_ws(
     addr: &str,
@@ -123,6 +139,7 @@ async fn connect_ws(
     (ws_stream, welcome)
 }
 
+#[cfg(feature = "native")]
 /// Send a signaling message
 async fn send_signal(
     ws: &mut tokio_tungstenite::WebSocketStream<
@@ -135,6 +152,7 @@ async fn send_signal(
         .unwrap();
 }
 
+#[cfg(feature = "native")]
 /// Receive a signaling message with timeout
 async fn recv_signal(
     ws: &mut tokio_tungstenite::WebSocketStream<
@@ -152,6 +170,7 @@ async fn recv_signal(
     value
 }
 
+#[cfg(feature = "native")]
 /// Receive signals until we get one matching the expected type, or timeout
 async fn recv_signal_of_type(
     ws: &mut tokio_tungstenite::WebSocketStream<
@@ -178,9 +197,11 @@ async fn recv_signal_of_type(
     );
 }
 
+#[cfg(feature = "native")]
 /// Valid SDP offer for testing (with fingerprint)
 const TEST_SDP_OFFER: &str = "v=0\r\no=- 123456 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=msid-semantic: WMS\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\na=ice-ufrag:test\r\na=ice-pwd:test\r\na=fingerprint:sha-256 12:34:56:78:90:AB:CD:EF:12:34:56:78:90:AB:CD:EF:12:34:56:78:90:AB:CD:EF:12:34:56:78:90:AB:CD:EF\r\na=mid:0\r\na=sendrecv\r\na=rtpmap:96 VP8/90000\r\n";
 
+#[cfg(feature = "native")]
 #[tokio::test]
 #[serial]
 async fn test_full_signaling_flow_two_peers_sfu() {
@@ -277,6 +298,7 @@ async fn test_full_signaling_flow_two_peers_sfu() {
     println!("✅ Two-peer SFU signaling flow test passed");
 }
 
+#[cfg(feature = "native")]
 #[tokio::test]
 #[serial]
 async fn test_server_overwrites_untrusted_fields() {
@@ -321,6 +343,7 @@ async fn test_server_overwrites_untrusted_fields() {
     println!("✅ Untrusted field overwrite test passed");
 }
 
+#[cfg(feature = "native")]
 #[tokio::test]
 #[serial]
 async fn test_room_capacity_enforcement() {
@@ -385,6 +408,7 @@ async fn test_room_capacity_enforcement() {
     println!("✅ Room capacity enforcement test passed");
 }
 
+#[cfg(feature = "native")]
 #[tokio::test]
 #[serial]
 async fn test_ice_config_endpoint() {
@@ -406,6 +430,7 @@ async fn test_ice_config_endpoint() {
     println!("✅ ICE config endpoint test passed");
 }
 
+#[cfg(feature = "native")]
 #[tokio::test]
 #[serial]
 async fn test_health_endpoints() {
@@ -449,6 +474,7 @@ async fn test_health_endpoints() {
     println!("✅ Health endpoints test passed");
 }
 
+#[cfg(feature = "native")]
 #[tokio::test]
 #[serial]
 async fn test_metrics_endpoint() {
@@ -484,6 +510,7 @@ async fn test_metrics_endpoint() {
     println!("✅ Metrics endpoint test passed");
 }
 
+#[cfg(feature = "native")]
 #[tokio::test]
 #[serial]
 async fn test_reconnect_recovery() {

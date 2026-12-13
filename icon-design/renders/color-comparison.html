@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Garay — Color Variants Comparison</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #f5f5f5; }
+h1 { font-size: 24px; margin-bottom: 8px; }
+p { color: #666; margin-bottom: 24px; }
+.variant { background: white; border-radius: 12px; padding: 24px; margin-bottom: 24px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+.variant h2 { font-size: 18px; margin: 0 0 16px; display: flex; align-items: center; gap: 12px; }
+.variant h2 .swatch { width: 24px; height: 24px; border-radius: 6px; border: 1px solid #ddd; }
+.variant h2 .ink { font-size: 14px; color: #888; font-weight normal; margin-left: auto; }
+.grid { display: flex; gap: 16px; flex-wrap: wrap; }
+figure { text-align: center; margin: 0; }
+figcaption { font-size: 12px; color: #888; margin-top: 8px; }
+img { image-rendering: auto; border-radius: 8px; }
+img.zoomed { image-rendering: pixelated; }
+.sizes-row { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.size-block { text-align: center; }
+.size-block.large img { width: 128px; height: 128px; }
+.size-block.xlarge img { width: 256px; height: 256px; }
+.dark-bg { background: #1e1e22; padding: 16px; border-radius: 8px; }
+.light-bg { background: white; padding: 16px; border-radius: 8px; border: 1px solid #eee; }
+.comparison-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin: 24px 0; }
+.comp-card { background: white; border-radius: 12px; padding: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); text-align: center; }
+.comp-card img { width: 128px; height: 128px; border-radius: 8px; }
+.comp-card.dark img { background: #1e1e22; }
+.comp-card.light img { background: white; border: 1px solid #eee; }
+.comp-card h3 { font-size: 14px; margin: 12px 0 4px; }
+.comp-card .meta { font-size: 12px; color: #888; }
+.warning { background: #fff3cd; border: 1px solid #ffc107; padding: 12px; border-radius: 8px; color: #856404; margin: 16px 0; }
+.success { background: #d4edda; border: 1px solid #28a745; padding: 12px; border-radius: 8px; color: #155724; margin: 16px 0; }
+</style>
+</head>
+<body>
+<h1>Garay — Color Variants Comparison</h1>
+<p>All variants use the same filled-silhouette geometry (Relay Node). Only the accent color changes.</p>
+
+<div class="comparison-grid">
+  <div class="comp-card dark">
+    <img src="5-relay-node-color-r1/5-relay-node-color-r1-512.png" alt="Mint 512 dark">
+    <h3>Mint Green <span style="color:#4ADE80">■</span> <code>#4ADE80</code></h3>
+    <div class="meta">512px • dark bg</div>
+  </div>
+  <div class="comp-card light">
+    <img src="5-relay-node-color-r1/5-relay-node-color-r1-512.png" alt="Mint 512 light">
+    <h3>Mint Green <span style="color:#4ADE80">■</span> <code>#4ADE80</code></h3>
+    <div class="meta">512px • light bg</div>
+  </div>
+  <div class="comp-card dark">
+    <img src="6-relay-node-teal/6-relay-node-teal-512.png" alt="Teal 512 dark">
+    <h3>Teal <span style="color:#14B8A6">■</span> <code>#14B8A6</code></h3>
+    <div class="meta">512px • dark bg</div>
+  </div>
+  <div class="comp-card light">
+    <img src="6-relay-node-teal/6-relay-node-teal-512.png" alt="Teal 512 light">
+    <h3>Teal <span style="color:#14B8A6">■</span> <code>#14B8A6</code></h3>
+    <div class="meta">512px • light bg</div>
+  </div>
+  <div class="comp-card dark">
+    <img src="7-relay-node-amber/7-relay-node-amber-512.png" alt="Amber 512 dark">
+    <h3>Amber <span style="color:#FBBF24">■</span> <code>#FBBF24</code></h3>
+    <div class="meta">512px • dark bg</div>
+  </div>
+  <div class="comp-card light">
+    <img src="7-relay-node-amber/7-relay-node-amber-512.png" alt="Amber 512 light">
+    <h3>Amber <span style="color:#FBBF24">■</span> <code>#FBBF24</code></h3>
+    <div class="meta">512px • light bg</div>
+  </div>
+  <div class="comp-card dark">
+    <img src="8-relay-node-violet/8-relay-node-violet-512.png" alt="Violet 512 dark">
+    <h3>Violet <span style="color:#A855F7">■</span> <code>#A855F7</code></h3>
+    <div class="meta">512px • dark bg</div>
+  </div>
+  <div class="comp-card light">
+    <img src="8-relay-node-violet/8-relay-node-violet-512.png" alt="Violet 512 light">
+    <h3>Violet <span style="color:#A855F7">■</span> <code>#A855F7</code></h3>
+    <div class="meta">512px • light bg</div>
+  </div>
+</div>
+
+<h2>16px Survival Strip (Dark Background)</h2>
+<div class="comparison-grid">
+  <div class="comp-card dark">
+    <img src="5-relay-node-color-r1/5-relay-node-color-r1-16.png" class="zoomed" style="width:64px;height:64px" alt="Mint 16x4 dark">
+    <h3>Mint <code>#4ADE80</code></h3>
+    <div class="meta">ink: 18.0% @ 16px</div>
+  </div>
+  <div class="comp-card dark">
+    <img src="6-relay-node-teal/6-relay-node-teal-16.png" class="zoomed" style="width:64px;height:64px" alt="Teal 16x4 dark">
+    <h3>Teal <code>#14B8A6</code></h3>
+    <div class="meta">ink: 12.5% @ 16px ⚠️</div>
+  </div>
+  <div class="comp-card dark">
+    <img src="7-relay-node-amber/7-relay-node-amber-16.png" class="zoomed" style="width:64px;height:64px" alt="Amber 16x4 dark">
+    <h3>Amber <code>#FBBF24</code></h3>
+    <div class="meta">ink: 18.8% @ 16px ✓</div>
+  </div>
+  <div class="comp-card dark">
+    <img src="8-relay-node-violet/8-relay-node-violet-16.png" class="zoomed" style="width:64px;height:64px" alt="Violet 16x4 dark">
+    <h3>Violet <code>#A855F7</code></h3>
+    <div class="meta">ink: 6.2% @ 16px ✗ FAIL</div>
+  </div>
+</div>
+
+<div class="success">
+<strong>✅ Winners:</strong> <b>Mint Green (#4ADE80)</b> and <b>Amber (#FBBF24)</b> both maintain ~18% ink at 16px — well in the safe zone. Teal drops to 12.5% (thin). Violet fails at 6.2% (too dark on #2A2A2E bg).
+</div>
+
+<div class="warning">
+<strong>⚠️ Violet fails</strong> because #A855F7 on #2A2A2E has insufficient luminance contrast. Would need a lighter violet (e.g., #C084FC) or lighter background.
+</div>
+
+<h2>Ink % Across Sizes</h2>
+<table style="width:100%; max-width:600px; border-collapse: collapse; font-size: 14px;">
+<thead>
+<tr style="background:#f5f5f5;"><th style="padding:12px; text-align:left; border-bottom:2px solid #ddd;">Variant</th><th style="padding:12px; text-align:center; border-bottom:2px solid #ddd;">512px</th><th style="padding:12px; text-align:center; border-bottom:2px solid #ddd;">64px</th><th style="padding:12px; text-align:center; border-bottom:2px solid #ddd;">32px</th><th style="padding:12px; text-align:center; border-bottom:2px solid #ddd;">16px</th><th style="padding:12px; text-align:center; border-bottom:2px solid #ddd;">Verdict</th></tr>
+</thead>
+<tbody>
+<tr><td style="padding:12px; border-bottom:1px solid #eee;">Mint <code>#4ADE80</code></td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">18.1%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">17.6%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">17.8%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">18.0%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">✅ Excellent</td></tr>
+<tr><td style="padding:12px; border-bottom:1px solid #eee;">Teal <code>#14B8A6</code></td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">18.0%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">16.9%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">15.2%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">12.5%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">⚠️ Thin @ 16px</td></tr>
+<tr><td style="padding:12px; border-bottom:1px solid #eee;">Amber <code>#FBBF24</code></td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">18.2%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">17.8%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">18.2%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">18.8%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">✅ Excellent</td></tr>
+<tr><td style="padding:12px; border-bottom:1px solid #eee;">Violet <code>#A855F7</code></td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">3.7%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">4.3%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">5.1%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">6.2%</td><td style="padding:12px; text-align:center; border-bottom:1px solid #eee;">❌ Fails</td></tr>
+</tbody>
+</table>
+
+<h2 style="margin-top:32px;">Mono Baseline (for comparison)</h2>
+<div class="comparison-grid">
+  <div class="comp-card dark">
+    <img src="1-relay-node/1-relay-node-512.png" alt="Mono 512 dark">
+    <h3>Mono (Stroke-only)</h3>
+    <div class="meta">ink: 9.8% @ 512px • 9.5% @ 64px</div>
+  </div>
+  <div class="comp-card dark">
+    <img src="5-relay-node-color-r1/5-relay-node-color-r1-512.png" alt="Mint 512 dark">
+    <h3>Mint (Filled)</h3>
+    <div class="meta">ink: 18.1% @ 512px • 17.6% @ 64px</div>
+  </div>
+</div>
+
+<div class="success">
+<strong>🎯 Filled geometry + color = 2× ink density</strong> — The mono stroke-only version (Candidate 1) sits at ~9.5% ink (thin/rejected zone). The filled-silhouette color variants hit ~18% (safe zone). Color isn't just aesthetic — it enables the filled geometry that survives at 16px.
+</div>
+
+<h2>Recommendation</h2>
+<p><strong>Top pick: Mint Green (#4ADE80)</strong> — WebRTC "green = live/connected" semantic, excellent contrast on dark, distinct from blue video-call competitors, friendly/approachable.</p>
+<p><strong>Runner-up: Amber (#FBBF24)</strong> — Highest 16px ink (18.8%), "recording/active" semantic, warm/energetic. Slight risk: resembles "warning" or "recording" indicators.</p>
+<p>Both pass the 16px survival test. Pick based on brand personality.</p>
+</body>
+</html>

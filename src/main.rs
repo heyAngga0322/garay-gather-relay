@@ -1,22 +1,12 @@
-pub mod app;
-pub mod config;
-pub mod error;
-pub mod error_logging;
-pub mod metrics;
-pub mod signaling;
-pub mod webrtc;
-
-use config::ServerConfig;
+use garay::{app, config, error_logging};
 use metrics_exporter_prometheus::PrometheusBuilder;
 use std::time::Duration;
 use tokio::signal::ctrl_c;
 
-use crate::error_logging::{log_server_shutdown, log_server_starting};
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Load configuration
-    let config = ServerConfig::load()?;
+    let config = config::ServerConfig::load()?;
 
     // Initialize structured logging
     if config.log_format == "json" {
@@ -51,14 +41,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = listener
         .local_addr()
         .map_err(|e| format!("failed to get local address: {e}"))?;
-    log_server_starting(&addr.to_string());
+    error_logging::log_server_starting(&addr.to_string());
 
     // Graceful shutdown with connection draining
     let shutdown = async move {
         if let Err(e) = ctrl_c().await {
             tracing::error!(error = %e, "Failed to install Ctrl+C handler");
         }
-        log_server_shutdown();
+        error_logging::log_server_shutdown();
 
         // Initiate graceful shutdown with 30 second timeout
         state.shutdown(Duration::from_secs(30)).await;

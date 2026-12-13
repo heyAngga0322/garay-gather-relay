@@ -1,3 +1,4 @@
+#[cfg(feature = "native")]
 use std::{
     collections::{HashMap, VecDeque},
     fmt,
@@ -5,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "native")]
 use axum::extract::ws::{Message, WebSocket};
+#[cfg(feature = "native")]
 use axum::{
     Json, Router,
     extract::{Path, Query, Request, State, WebSocketUpgrade},
@@ -14,29 +17,47 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+#[cfg(feature = "native")]
 use axum::{http::HeaderValue, response::Response};
+#[cfg(feature = "native")]
 use futures_util::{SinkExt, StreamExt};
+#[cfg(feature = "native")]
 use metrics_exporter_prometheus::PrometheusHandle;
+#[cfg(feature = "native")]
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "native")]
 use serde_json::json;
+#[cfg(feature = "native")]
 use tokio::sync::{Mutex, mpsc};
+#[cfg(feature = "native")]
 use tower::ServiceBuilder;
+#[cfg(feature = "native")]
 use tower_http::services::{ServeDir, ServeFile};
+#[cfg(feature = "native")]
 use tower_http::trace::TraceLayer;
 
+#[cfg(feature = "native")]
 use crate::config::{ApiKeyConfig, ServerConfig};
+#[cfg(feature = "native")]
 use crate::error_logging::*;
+#[cfg(feature = "native")]
 use crate::metrics::MetricsRecorder;
+#[cfg(feature = "native")]
 use crate::signaling::{
     ChatMessage, MAX_CHAT_HISTORY, MAX_WS_MESSAGE_SIZE, RoomQuery, SignalMessage,
     validate_chat_message, validate_room_id,
 };
+#[cfg(feature = "native")]
 use governor::{
     Quota, RateLimiter as GovRateLimiter, clock::DefaultClock, middleware::NoOpMiddleware,
     state::direct::NotKeyed,
 };
+#[cfg(feature = "native")]
 use metrics_exporter_prometheus::PrometheusBuilder;
+#[cfg(feature = "native")]
 use std::num::NonZeroU32;
+#[cfg(feature = "native")]
+use rand::RngCore;
 
 pub const MAX_PEERS_PER_ROOM: usize = 4;
 pub const MAX_DISPLAY_NAME_LENGTH: usize = 64;
@@ -610,7 +631,7 @@ impl AppState {
     async fn next_room_id(&self) -> Result<String, String> {
         const CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let mut bytes = [0u8; 12];
-        getrandom::fill(&mut bytes).map_err(|e| format!("failed to generate room id: {e}"))?;
+        rand::thread_rng().fill_bytes(&mut bytes);
         let mut room = String::with_capacity(12);
         for value in bytes {
             let idx = (value as usize) % CHARSET.len();
@@ -621,7 +642,7 @@ impl AppState {
 
     async fn make_ticket(&self, room_id: &str, role: &str) -> Result<String, String> {
         let mut bytes = [0u8; 18];
-        getrandom::fill(&mut bytes).map_err(|e| format!("failed to generate ticket nonce: {e}"))?;
+        rand::thread_rng().fill_bytes(&mut bytes);
         let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
         let mut nonce = String::with_capacity(18);
         for value in bytes {
@@ -1100,7 +1121,21 @@ pub async fn create_app(
     let static_dir = std::env::var("GARAY_STATIC_DIR").unwrap_or_else(|_| "../web".to_string());
     let static_dir_clone = static_dir.clone();
 
+    // Dioxus WASM app serving
+    // Dioxus CLI outputs to target/dx/garay/release/web/ (or similar)
+    let dioxus_static_dir = std::env::var("GARAY_DIOXUS_STATIC_DIR")
+        .unwrap_or_else(|_| "target/dx/garay/release/web".to_string());
+
     let router = Router::new()
+        // Dioxus WASM app routes (must come before fallback)
+        .route("/", get(dioxus_index_handler))
+        .route("/assets/*path", get(dioxus_assets_handler))
+        // Serve Dioxus static assets (images, fonts, etc.)
+        .nest_service(
+            "/assets",
+            ServeDir::new(&dioxus_static_dir)
+                .append_index_html_on_directories(true),
+        )
         // API routes (must come before static file serving to avoid conflicts)
         .route("/health", get(health))
         .route("/ready", get(readiness))
@@ -1138,6 +1173,49 @@ pub async fn create_app(
         .with_state(state.clone());
 
     (router, state)
+}
+
+/// Handler for serving the Dioxus WASM index.html
+async fn dioxus_index_handler() -> impl IntoResponse {
+    let dioxus_static_dir = std::env::var("GARAY_DIOXUS_STATIC_DIR")
+        .unwrap_or_else(|_| "target/dx/garay/release/web".to_string());
+    let index_path = std::path::Path::new(&dioxus_static_dir).join("index.html");
+
+    match tokio::fs::read_to_string(&index_path).await {
+        Ok(html) => (
+            StatusCode::OK,
+            [("Content-Type", "text/html; charset=utf-8")],
+            html,
+        ).into_response(),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            "Dioxus app not built. Run 'dx build --release' first.".to_string(),
+        ).into_response(),
+    }
+}
+
+/// Handler for serving Dioxus WASM assets
+async fn dioxus_assets_handler(Path(path): Path<String>) -> impl IntoResponse {
+    let dioxus_static_dir = std::env::var("GARAY_DIOXUS_STATIC_DIR")
+        .unwrap_or_else(|_| "target/dx/garay/release/web".to_string());
+    let asset_path = std::path::Path::new(&dioxus_static_dir).join("assets").join(&path);
+
+    match tokio::fs::read(&asset_path).await {
+        Ok(content) => {
+            let content_type = mime_guess::from_path(&asset_path)
+                .first_or_octet_stream()
+                .to_string();
+            (
+                StatusCode::OK,
+                [("Content-Type", content_type.as_str())],
+                content,
+            ).into_response()
+        }
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            "Asset not found".to_string(),
+        ).into_response(),
+    }
 }
 
 async fn ice_config_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -1312,7 +1390,7 @@ async fn websocket_handler(
         }
     }
 
-    let access = if let Some(ticket) = query.ticket.clone() {
+    let access = if let Some(ticket) = query.ticket.as_ref() {
         match state
             .resolve_ticket_access(&room_id, &ticket, query.display_name.as_deref())
             .await
@@ -1595,10 +1673,7 @@ async fn handle_socket(
     peer_id.push_str("peer-");
     let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut bytes = [0u8; 12];
-    if let Err(e) = getrandom::fill(&mut bytes) {
-        tracing::error!(error = %e, "Failed to generate peer id");
-        return;
-    }
+    rand::thread_rng().fill_bytes(&mut bytes);
     for value in bytes {
         let idx = (value as usize) % alphabet.len();
         peer_id.push(alphabet[idx] as char);
