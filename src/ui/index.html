@@ -6,16 +6,15 @@
     <meta name="description" content="Garay - WebRTC Meeting App">
     <title>Garay</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-    <link rel="preload" href="/assets/garay.js" as="script">
-    <link rel="preload" href="/assets/garay_bg.wasm" as="fetch" crossorigin="anonymous">
+    <link rel="preload" href="/assets/garay-wasm.js" as="script">
+    <link rel="preload" href="/assets/garay-wasm_bg.wasm" as="fetch" crossorigin="anonymous">
     <link rel="stylesheet" href="/assets/main.css">
 </head>
 <body>
     <div id="main"></div>
     <script type="module">
-        import init, { run } from '/assets/garay.js';
-        await init('/assets/garay_bg.wasm');
-        run();
+        import init from '/assets/garay-wasm.js';
+        await init('/assets/garay-wasm_bg.wasm');
     </script>
 </body>
 </html>

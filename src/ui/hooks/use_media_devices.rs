@@ -1,11 +1,11 @@
 //! Media Devices Hook - Handles getUserMedia, device enumeration, and device switching
 
 use dioxus::prelude::*;
+use js_sys::{Array, Object, Promise, Reflect};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
-use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{MediaStream, MediaStreamTrack, MediaStreamConstraints};
-use js_sys::{Array, Object, Reflect, Promise};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{MediaStream, MediaStreamConstraints, MediaStreamTrack};
 
 use crate::ui::state::devices::DevicesState;
 use crate::ui::state::meeting::MeetingState;
@@ -46,7 +46,12 @@ impl MediaDevicesHandle {
 
             let mut constraints = MediaStreamConstraints::new();
             let mut video_constraints = Object::new();
-            Reflect::set(&video_constraints, &"facingMode".into(), &JsValue::from_str("user")).unwrap();
+            Reflect::set(
+                &video_constraints,
+                &"facingMode".into(),
+                &JsValue::from_str("user"),
+            )
+            .unwrap();
             constraints.video(&video_constraints.into());
             constraints.audio(&JsValue::from(true));
 
@@ -70,13 +75,17 @@ impl MediaDevicesHandle {
                         }
                         Err(e) => {
                             tracing::error!("getUserMedia failed: {:?}", e);
-                            devices_state.error.set(Some(format!("Failed to access media devices: {:?}", e)));
+                            devices_state
+                                .error
+                                .set(Some(format!("Failed to access media devices: {:?}", e)));
                         }
                     }
                 }
                 Err(e) => {
                     tracing::error!("getUserMedia error: {:?}", e);
-                    devices_state.error.set(Some(format!("Media devices error: {:?}", e)));
+                    devices_state
+                        .error
+                        .set(Some(format!("Media devices error: {:?}", e)));
                 }
             }
         });
@@ -97,9 +106,14 @@ impl MediaDevicesHandle {
         spawn_local(async move {
             let mut devices_state = devices_state;
             let mut meeting_state = meeting_state;
-            if let Err(e) = switch_camera_internal(&device_id, devices_state.clone(), meeting_state.clone()).await {
+            if let Err(e) =
+                switch_camera_internal(&device_id, devices_state.clone(), meeting_state.clone())
+                    .await
+            {
                 tracing::error!("Failed to switch camera: {:?}", e);
-                devices_state.error.set(Some(format!("Failed to switch camera: {:?}", e)));
+                devices_state
+                    .error
+                    .set(Some(format!("Failed to switch camera: {:?}", e)));
             }
         });
     }
@@ -111,9 +125,14 @@ impl MediaDevicesHandle {
         spawn_local(async move {
             let mut devices_state = devices_state;
             let mut meeting_state = meeting_state;
-            if let Err(e) = switch_microphone_internal(&device_id, devices_state.clone(), meeting_state.clone()).await {
+            if let Err(e) =
+                switch_microphone_internal(&device_id, devices_state.clone(), meeting_state.clone())
+                    .await
+            {
                 tracing::error!("Failed to switch microphone: {:?}", e);
-                devices_state.error.set(Some(format!("Failed to switch microphone: {:?}", e)));
+                devices_state
+                    .error
+                    .set(Some(format!("Failed to switch microphone: {:?}", e)));
             }
         });
     }
@@ -179,14 +198,14 @@ async fn enumerate_devices_internal(devices_state: DevicesState) {
         let device_id_str = device_id.as_string().unwrap_or_default();
 
         let label = Reflect::get(&device_obj, &"label".into()).unwrap();
-        let label_str = label.as_string().unwrap_or_else(|| {
-            match kind_str.as_str() {
+        let label_str = label
+            .as_string()
+            .unwrap_or_else(|| match kind_str.as_str() {
                 "audioinput" => "Microphone".to_string(),
                 "videoinput" => "Camera".to_string(),
                 "audiooutput" => "Speaker".to_string(),
                 _ => "Unknown Device".to_string(),
-            }
-        });
+            });
 
         let media_device = MediaDevice {
             device_id: device_id_str,
@@ -209,17 +228,23 @@ async fn enumerate_devices_internal(devices_state: DevicesState) {
     // Set defaults if not already selected
     if devices_state.selected_audio_input.read().is_empty() {
         if let Some(first) = devices_state.audio_inputs.read().first() {
-            devices_state.selected_audio_input.set(first.device_id.clone());
+            devices_state
+                .selected_audio_input
+                .set(first.device_id.clone());
         }
     }
     if devices_state.selected_video_input.read().is_empty() {
         if let Some(first) = devices_state.video_inputs.read().first() {
-            devices_state.selected_video_input.set(first.device_id.clone());
+            devices_state
+                .selected_video_input
+                .set(first.device_id.clone());
         }
     }
     if devices_state.selected_audio_output.read().is_empty() {
         if let Some(first) = devices_state.audio_outputs.read().first() {
-            devices_state.selected_audio_output.set(first.device_id.clone());
+            devices_state
+                .selected_audio_output
+                .set(first.device_id.clone());
         }
     }
 }
@@ -237,17 +262,30 @@ async fn switch_camera_internal(
 
     // Create constraints with specific device ID
     let mut video_constraints = Object::new();
-    Reflect::set(&video_constraints, &"deviceId".into(), &JsValue::from_str(device_id)).unwrap();
-    Reflect::set(&video_constraints, &"facingMode".into(), &JsValue::from_str("user")).unwrap();
+    Reflect::set(
+        &video_constraints,
+        &"deviceId".into(),
+        &JsValue::from_str(device_id),
+    )
+    .unwrap();
+    Reflect::set(
+        &video_constraints,
+        &"facingMode".into(),
+        &JsValue::from_str("user"),
+    )
+    .unwrap();
 
     let mut constraints = MediaStreamConstraints::new();
     constraints.video(&video_constraints.into());
     constraints.audio(&JsValue::from(false));
 
     // Get new video stream
-    let promise = media_devices.get_user_media_with_constraints(&constraints).unwrap();
+    let promise = media_devices
+        .get_user_media_with_constraints(&constraints)
+        .unwrap();
     let promise: Promise = promise.dyn_into().unwrap();
-    let stream = JsFuture::from(promise).await
+    let stream = JsFuture::from(promise)
+        .await
         .map_err(|e| format!("Failed to get video stream: {:?}", e))?;
     let new_stream = stream.dyn_into::<MediaStream>().unwrap();
 
@@ -262,7 +300,10 @@ async fn switch_camera_internal(
     if let Some(current_stream) = &meeting_state.local_stream.read().clone() {
         let current_video_tracks = current_stream.get_video_tracks();
         for i in 0..current_video_tracks.length() {
-            let old_track = current_video_tracks.get(i).dyn_into::<MediaStreamTrack>().unwrap();
+            let old_track = current_video_tracks
+                .get(i)
+                .dyn_into::<MediaStreamTrack>()
+                .unwrap();
             current_stream.remove_track(&old_track);
             old_track.stop();
         }
@@ -270,7 +311,9 @@ async fn switch_camera_internal(
     }
 
     // Update selected device
-    devices_state.selected_video_input.set(device_id.to_string());
+    devices_state
+        .selected_video_input
+        .set(device_id.to_string());
 
     Ok(())
 }
@@ -288,16 +331,24 @@ async fn switch_microphone_internal(
 
     // Create constraints with specific device ID
     let mut audio_constraints = Object::new();
-    Reflect::set(&audio_constraints, &"deviceId".into(), &JsValue::from_str(device_id)).unwrap();
+    Reflect::set(
+        &audio_constraints,
+        &"deviceId".into(),
+        &JsValue::from_str(device_id),
+    )
+    .unwrap();
 
     let mut constraints = MediaStreamConstraints::new();
     constraints.video(&JsValue::from(false));
     constraints.audio(&audio_constraints.into());
 
     // Get new audio stream
-    let promise = media_devices.get_user_media_with_constraints(&constraints).unwrap();
+    let promise = media_devices
+        .get_user_media_with_constraints(&constraints)
+        .unwrap();
     let promise: Promise = promise.dyn_into().unwrap();
-    let stream = JsFuture::from(promise).await
+    let stream = JsFuture::from(promise)
+        .await
         .map_err(|e| format!("Failed to get audio stream: {:?}", e))?;
     let new_stream = stream.dyn_into::<MediaStream>().unwrap();
 
@@ -312,7 +363,10 @@ async fn switch_microphone_internal(
     if let Some(current_stream) = &meeting_state.local_stream.read().clone() {
         let current_audio_tracks = current_stream.get_audio_tracks();
         for i in 0..current_audio_tracks.length() {
-            let old_track = current_audio_tracks.get(i).dyn_into::<MediaStreamTrack>().unwrap();
+            let old_track = current_audio_tracks
+                .get(i)
+                .dyn_into::<MediaStreamTrack>()
+                .unwrap();
             current_stream.remove_track(&old_track);
             old_track.stop();
         }
@@ -320,7 +374,9 @@ async fn switch_microphone_internal(
     }
 
     // Update selected device
-    devices_state.selected_audio_input.set(device_id.to_string());
+    devices_state
+        .selected_audio_input
+        .set(device_id.to_string());
 
     Ok(())
 }

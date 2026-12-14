@@ -1,9 +1,9 @@
 //! Video Grid Component - Displays video tiles in a responsive grid
 
-use dioxus::prelude::*;
 use crate::ui::components::video_tile::VideoTile;
-use crate::ui::state::meeting::MeetingState;
 use crate::ui::hooks::use_speaker_detection::SpeakerDetectionHandle;
+use crate::ui::state::meeting::MeetingState;
+use dioxus::prelude::*;
 
 #[derive(Clone)]
 struct ParticipantViewData {

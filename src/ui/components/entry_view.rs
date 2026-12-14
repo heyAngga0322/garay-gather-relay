@@ -2,8 +2,8 @@
 
 use dioxus::prelude::*;
 use dioxus_router::prelude::*;
-use web_sys::window;
 use uuid::Uuid;
+use web_sys::window;
 
 use crate::shared::types::{validate_display_name, validate_room_id};
 
@@ -45,7 +45,11 @@ pub fn EntryView() -> Element {
 
         // Generate a random room ID
         let room = format!("room-{}", Uuid::new_v4().simple());
-        navigator.push(format!("/meeting/{}?display_name={}", room, display_name.read()));
+        navigator.push(format!(
+            "/meeting/{}?display_name={}",
+            room,
+            display_name.read()
+        ));
     };
 
     let handle_join_room = move |_| {
@@ -69,7 +73,11 @@ pub fn EntryView() -> Element {
             }
         }
 
-        navigator.push(format!("/meeting/{}?display_name={}", room_id.read(), display_name.read()));
+        navigator.push(format!(
+            "/meeting/{}?display_name={}",
+            room_id.read(),
+            display_name.read()
+        ));
     };
 
     rsx! {

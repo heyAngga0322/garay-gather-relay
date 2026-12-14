@@ -1,8 +1,8 @@
 //! Roster Sidebar Component - Participant list with roles and status
 
-use dioxus::prelude::*;
 use crate::shared::types::ParticipantState;
 use crate::ui::state::meeting::MeetingState;
+use dioxus::prelude::*;
 
 #[component]
 fn ParticipantItem(
@@ -78,13 +78,10 @@ pub fn RosterSidebar() -> Element {
     };
 
     // Pre-compute participant data to avoid let in rsx
-    let participant_data: Vec<(ParticipantState, bool, bool)> = participants.iter().map(|p| {
-        (
-            p.clone(),
-            p.peer_id == my_peer_id,
-            p.role == "host",
-        )
-    }).collect();
+    let participant_data: Vec<(ParticipantState, bool, bool)> = participants
+        .iter()
+        .map(|p| (p.clone(), p.peer_id == my_peer_id, p.role == "host"))
+        .collect();
 
     rsx! {
         aside { class: "roster-sidebar", class: if !is_open.read().clone() { "collapsed" },

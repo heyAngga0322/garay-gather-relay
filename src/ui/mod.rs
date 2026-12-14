@@ -10,19 +10,15 @@ pub mod utils;
 use dioxus::prelude::*;
 use dioxus_router::prelude::*;
 
-use crate::ui::state::{
-    signaling::SignalingState,
-    meeting::MeetingState,
-    devices::DevicesState,
-};
-use crate::ui::hooks::{
-    use_websocket::{use_websocket, WebSocketHandle},
-    use_webrtc::{use_webrtc, WebRtcHandle},
-    use_media_devices::{use_media_devices, MediaDevicesHandle},
-    use_speaker_detection::{use_speaker_detection, SpeakerDetectionHandle},
-    use_reconnect::{use_reconnect, ReconnectHandle},
-};
 use crate::ui::components::meeting_view::MeetingView;
+use crate::ui::hooks::{
+    use_media_devices::{MediaDevicesHandle, use_media_devices},
+    use_reconnect::{ReconnectHandle, use_reconnect},
+    use_speaker_detection::{SpeakerDetectionHandle, use_speaker_detection},
+    use_webrtc::{WebRtcHandle, use_webrtc},
+    use_websocket::{WebSocketHandle, use_websocket},
+};
+use crate::ui::state::{devices::DevicesState, meeting::MeetingState, signaling::SignalingState};
 
 /// Main App component with routing and state providers
 #[component]
@@ -110,6 +106,21 @@ fn MeetingWrapper(room: String) -> Element {
         }
     });
 
+    // Process pending WebRTC signals (offer, answer, candidate)
+    let webrtc_handle_for_signal = webrtc_handle.clone();
+    let meeting_state_for_signal = meeting_state.clone();
+    use_effect(move || {
+        // Check for pending signals on every render
+        if meeting_state_for_signal
+            .read()
+            .pending_signal
+            .read()
+            .is_some()
+        {
+            webrtc_handle_for_signal.process_pending_signal();
+        }
+    });
+
     // Cleanup on unmount
     use_drop(move || {
         webrtc_handle_for_drop.leave();
@@ -160,7 +171,11 @@ fn EntryView() -> Element {
 
         // Generate a random room ID
         let room = format!("room-{}", uuid::Uuid::new_v4().simple());
-        navigator.push(format!("/meeting/{}?display_name={}", room, display_name.read()));
+        navigator.push(format!(
+            "/meeting/{}?display_name={}",
+            room,
+            display_name.read()
+        ));
     };
 
     let handle_join_room = move |_| {
@@ -184,7 +199,11 @@ fn EntryView() -> Element {
             }
         }
 
-        navigator.push(format!("/meeting/{}?display_name={}", room_id.read(), display_name.read()));
+        navigator.push(format!(
+            "/meeting/{}?display_name={}",
+            room_id.read(),
+            display_name.read()
+        ));
     };
 
     rsx! {

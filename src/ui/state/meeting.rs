@@ -1,7 +1,7 @@
 //! Meeting State
 
+use crate::shared::types::{ChatMessage, ParticipantState, SignalMessage};
 use dioxus::prelude::*;
-use crate::shared::types::{SignalMessage, ChatMessage, ParticipantState};
 
 #[derive(Clone, Default)]
 pub struct MeetingState {

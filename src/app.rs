@@ -55,9 +55,9 @@ use governor::{
 #[cfg(feature = "native")]
 use metrics_exporter_prometheus::PrometheusBuilder;
 #[cfg(feature = "native")]
-use std::num::NonZeroU32;
-#[cfg(feature = "native")]
 use rand::RngCore;
+#[cfg(feature = "native")]
+use std::num::NonZeroU32;
 
 pub const MAX_PEERS_PER_ROOM: usize = 4;
 pub const MAX_DISPLAY_NAME_LENGTH: usize = 64;
@@ -1129,11 +1129,12 @@ pub async fn create_app(
     let router = Router::new()
         // Dioxus WASM app routes (must come before fallback)
         .route("/", get(dioxus_index_handler))
-        .route("/assets/*path", get(dioxus_assets_handler))
+        // Serve root-level static files (favicon.svg, etc.) from Dioxus output
+        .route("/{*path}", get(dioxus_root_static_handler))
         // Serve Dioxus static assets (images, fonts, etc.)
         .nest_service(
             "/assets",
-            ServeDir::new(&dioxus_static_dir)
+            ServeDir::new(format!("{}/assets", dioxus_static_dir))
                 .append_index_html_on_directories(true),
         )
         // API routes (must come before static file serving to avoid conflicts)
@@ -1186,19 +1187,25 @@ async fn dioxus_index_handler() -> impl IntoResponse {
             StatusCode::OK,
             [("Content-Type", "text/html; charset=utf-8")],
             html,
-        ).into_response(),
+        )
+            .into_response(),
         Err(_) => (
             StatusCode::NOT_FOUND,
             "Dioxus app not built. Run 'dx build --release' first.".to_string(),
-        ).into_response(),
+        )
+            .into_response(),
     }
 }
 
-/// Handler for serving Dioxus WASM assets
-async fn dioxus_assets_handler(Path(path): Path<String>) -> impl IntoResponse {
+/// Handler for serving favicon and other root-level static files from Dioxus output
+async fn dioxus_root_static_handler(Path(path): Path<String>) -> impl IntoResponse {
     let dioxus_static_dir = std::env::var("GARAY_DIOXUS_STATIC_DIR")
         .unwrap_or_else(|_| "target/dx/garay/release/web".to_string());
-    let asset_path = std::path::Path::new(&dioxus_static_dir).join("assets").join(&path);
+    // Strip leading slash if present (Axum Path extractor for {*path} includes it)
+    let clean_path = path.strip_prefix('/').unwrap_or(&path);
+    let asset_path = std::path::Path::new(&dioxus_static_dir).join(clean_path);
+
+    tracing::debug!(path = %clean_path, asset_path = ?asset_path, "Serving root static file");
 
     match tokio::fs::read(&asset_path).await {
         Ok(content) => {
@@ -1209,12 +1216,13 @@ async fn dioxus_assets_handler(Path(path): Path<String>) -> impl IntoResponse {
                 StatusCode::OK,
                 [("Content-Type", content_type.as_str())],
                 content,
-            ).into_response()
+            )
+                .into_response()
         }
-        Err(_) => (
-            StatusCode::NOT_FOUND,
-            "Asset not found".to_string(),
-        ).into_response(),
+        Err(e) => {
+            tracing::warn!(path = %clean_path, error = %e, "Failed to serve root static file");
+            (StatusCode::NOT_FOUND, "Asset not found".to_string()).into_response()
+        }
     }
 }
 
@@ -1611,7 +1619,8 @@ mod tests {
             }
         };
         assert_eq!(left["type"], "peer-left");
-        assert_ne!(left["peer_id"], first_welcome["peer_id"]);
+        // SignalMessage uses camelCase serialization (peerId), not snake_case
+        assert_ne!(left["peerId"], first_welcome["peerId"]);
 
         server.abort();
     }

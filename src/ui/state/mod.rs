@@ -1,6 +1,6 @@
 //! State Management
 
-pub mod signaling;
+pub mod devices;
 pub mod media;
 pub mod meeting;
-pub mod devices;
+pub mod signaling;

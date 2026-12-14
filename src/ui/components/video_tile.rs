@@ -1,7 +1,7 @@
 //! Video Tile Component - Individual video display with controls
 
-use dioxus::prelude::*;
 use crate::shared::types::ParticipantState;
+use dioxus::prelude::*;
 
 #[derive(Props, Clone, PartialEq)]
 pub struct VideoTileProps {

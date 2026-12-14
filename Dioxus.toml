@@ -1,0 +1,21 @@
+[application]
+name = "garay"
+out_dir = "target/dx/garay/release/web"
+
+[build]
+# Enable WASM optimizations
+profile = "release"
+
+[web]
+# Public folder for static assets
+public_dir = "src/ui/public"
+
+# HTML template
+template = "src/ui/index.html"
+
+[features]
+# Enable router
+router = true
+
+# Enable SSR (not used for WASM-only)
+ssr = false

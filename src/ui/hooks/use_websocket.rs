@@ -1,12 +1,12 @@
 use dioxus::prelude::*;
-use futures_util::{StreamExt, SinkExt};
-use gloo_net::websocket::futures::WebSocket;
+use futures_util::{SinkExt, StreamExt};
 use gloo_net::websocket::Message;
+use gloo_net::websocket::futures::WebSocket;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::shared::types::{SignalMessage, ParticipantState};
-use crate::ui::state::signaling::SignalingState;
+use crate::shared::types::{ParticipantState, SignalMessage};
 use crate::ui::state::meeting::MeetingState;
+use crate::ui::state::signaling::SignalingState;
 
 /// Internal WebSocket state
 struct WebSocketState {
@@ -71,9 +71,16 @@ impl WebSocketHandle {
             // Get the WebSocket URL
             let window = web_sys::window().unwrap();
             let location = window.location();
-            let protocol = if location.protocol().unwrap() == "https:" { "wss:" } else { "ws:" };
+            let protocol = if location.protocol().unwrap() == "https:" {
+                "wss:"
+            } else {
+                "ws:"
+            };
             let host = location.host().unwrap();
-            let ws_url = format!("{}//{}/ws?room={}&display_name={}", protocol, host, room, display_name);
+            let ws_url = format!(
+                "{}//{}/ws?room={}&display_name={}",
+                protocol, host, room, display_name
+            );
 
             tracing::info!("Connecting to WebSocket: {}", ws_url);
 
@@ -112,14 +119,16 @@ impl WebSocketHandle {
                                         ws_state.clone(),
                                         connected.clone(),
                                         error.clone(),
-                                    ).await;
+                                    )
+                                    .await;
                                 }
                                 Ok(Message::Bytes(_)) => {
                                     // Handle binary messages if needed
                                 }
                                 Err(e) => {
                                     tracing::error!("WebSocket error: {:?}", e);
-                                    ws_state.write().error = Some(format!("WebSocket error: {:?}", e));
+                                    ws_state.write().error =
+                                        Some(format!("WebSocket error: {:?}", e));
                                     ws_state.write().connected = false;
                                     connected.set(false);
                                     error.set(Some(format!("WebSocket error: {:?}", e)));
@@ -205,7 +214,9 @@ async fn handle_message(
         signaling_state.role.set(signal.role.clone());
 
         // Update participants
-        signaling_state.participants.set(signal.participants.clone());
+        signaling_state
+            .participants
+            .set(signal.participants.clone());
 
         // Initialize meeting state
         meeting_state.room_id.set(signal.room.clone());
@@ -235,7 +246,9 @@ async fn handle_message(
         signaling_state.participants.set(participants.clone());
         meeting_state.participants.set(participants);
     } else if kind == "roster" {
-        signaling_state.participants.set(signal.participants.clone());
+        signaling_state
+            .participants
+            .set(signal.participants.clone());
         meeting_state.participants.set(signal.participants);
     } else if kind == "offer" || kind == "answer" || kind == "candidate" {
         // These are handled by the WebRTC hook

@@ -1,9 +1,9 @@
 //! Control Bar Component - Meeting controls (mute, camera, screen share, leave)
 
-use dioxus::prelude::*;
 use crate::ui::hooks::use_media_devices::MediaDevicesHandle;
 use crate::ui::state::devices::DevicesState;
 use crate::ui::state::meeting::MeetingState;
+use dioxus::prelude::*;
 
 #[component]
 pub fn ControlBar() -> Element {

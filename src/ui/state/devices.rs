@@ -1,7 +1,7 @@
 //! Devices State
 
-use dioxus::prelude::*;
 use crate::ui::hooks::use_media_devices::MediaDevice;
+use dioxus::prelude::*;
 
 #[derive(Clone, Default)]
 pub struct DevicesState {

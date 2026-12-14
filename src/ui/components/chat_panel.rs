@@ -1,9 +1,9 @@
 //! Chat Panel Component - In-meeting chat
 
-use dioxus::prelude::*;
 use crate::shared::types::ChatMessage;
 use crate::ui::state::meeting::MeetingState;
 use chrono::DateTime;
+use dioxus::prelude::*;
 
 #[component]
 fn ChatMessageItem(message: ChatMessage, is_own: bool) -> Element {
@@ -34,7 +34,9 @@ pub fn ChatPanel() -> Element {
     let meeting_state = use_context::<MeetingState>();
     let chat_messages = meeting_state.chat_messages.read().clone();
     let my_peer_id = meeting_state.peer_id.read().clone();
-    let my_name = meeting_state.participants.read()
+    let my_name = meeting_state
+        .participants
+        .read()
         .iter()
         .find(|p| p.peer_id == my_peer_id)
         .map(|p| p.display_name.clone())
@@ -62,9 +64,10 @@ pub fn ChatPanel() -> Element {
     };
 
     // Pre-compute message data
-    let message_data: Vec<(ChatMessage, bool)> = chat_messages.iter().map(|msg| {
-        (msg.clone(), msg.sender_id == my_peer_id)
-    }).collect();
+    let message_data: Vec<(ChatMessage, bool)> = chat_messages
+        .iter()
+        .map(|msg| (msg.clone(), msg.sender_id == my_peer_id))
+        .collect();
 
     let chat_panel_class = if is_open() {
         "chat-panel"

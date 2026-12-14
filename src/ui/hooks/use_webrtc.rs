@@ -1,24 +1,22 @@
 //! WebRTC Hook - Manages RTCPeerConnection for WebRTC communication
 
 use dioxus::prelude::*;
+use js_sys::{Array, Object, Promise, Reflect};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::cell::RefCell;
-use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{
-    RtcPeerConnection, RtcSessionDescription, RtcIceCandidate, MediaStream,
-    MediaStreamTrack, RtcConfiguration, RtcIceServer,
-    RtcPeerConnectionState, RtcIceCandidateInit,
-    RtcRtpSender,
-};
-use js_sys::{Array, Object, Reflect, Promise};
 use wasm_bindgen::JsValue;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{
+    MediaStream, MediaStreamTrack, RtcConfiguration, RtcIceCandidate, RtcIceCandidateInit,
+    RtcIceServer, RtcPeerConnection, RtcPeerConnectionState, RtcRtpSender, RtcSessionDescription,
+};
 
-use crate::shared::types::{SignalMessage, CandidateMessage};
-use crate::ui::state::meeting::MeetingState;
+use crate::shared::types::{CandidateMessage, SignalMessage};
 use crate::ui::hooks::use_websocket::WebSocketHandle;
+use crate::ui::state::meeting::MeetingState;
 
 /// WebRTC peer connection state
 #[derive(Debug)]
@@ -108,14 +106,18 @@ impl WebRtcHandle {
                     &meeting_state,
                     &peer_connections,
                     &ws_handle,
-                ).await;
+                )
+                .await;
 
-                peer_connections.write().insert(peer_id.clone(), PeerConnectionState {
-                    peer_id: peer_id.clone(),
-                    pc: pc_rc,
-                    remote_stream: None,
-                    connection_state: "new".to_string(),
-                });
+                peer_connections.write().insert(
+                    peer_id.clone(),
+                    PeerConnectionState {
+                        peer_id: peer_id.clone(),
+                        pc: pc_rc,
+                        remote_stream: None,
+                        connection_state: "new".to_string(),
+                    },
+                );
 
                 // Create offer if we're the initiator (lower peer ID)
                 let my_peer_id = meeting_state.peer_id.read().clone();
@@ -258,6 +260,55 @@ impl WebRtcHandle {
             // Disconnect WebSocket
             ws_handle.disconnect();
         });
+    }
+
+    /// Process pending signals from the WebSocket (offer, answer, candidate)
+    pub fn process_pending_signal(&self) {
+        let mut meeting_state = self.meeting_state.clone();
+        let peer_connections = self.peer_connections.clone();
+        let ws_handle = self.ws_handle.clone();
+
+        // Take the pending signal
+        let signal = meeting_state.pending_signal.read().clone();
+        if signal.is_none() {
+            return;
+        }
+        meeting_state.pending_signal.set(None);
+
+        if let Some(signal) = signal {
+            let kind = signal.kind.as_str();
+            let peer_id = signal.from.clone();
+
+            match kind {
+                "offer" => {
+                    if !signal.sdp.is_empty() {
+                        let pc = peer_connections.clone();
+                        let ms = meeting_state.clone();
+                        let ws = ws_handle.clone();
+                        spawn_local(async move {
+                            handle_offer(&peer_id, &signal.sdp, &pc, &ms, &ws).await;
+                        });
+                    }
+                }
+                "answer" => {
+                    if !signal.sdp.is_empty() {
+                        let pc = peer_connections.clone();
+                        spawn_local(async move {
+                            handle_answer(&peer_id, &signal.sdp, &pc).await;
+                        });
+                    }
+                }
+                "candidate" => {
+                    if let Some(candidate) = signal.candidate {
+                        let pc = peer_connections.clone();
+                        spawn_local(async move {
+                            handle_candidate(&peer_id, &candidate, &pc).await;
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     pub fn peer_connections(&self) -> Signal<HashMap<String, PeerConnectionState>> {
@@ -421,12 +472,16 @@ async fn setup_peer_connection_handlers(
             let media_stream = stream.dyn_into::<MediaStream>().unwrap();
 
             // Update peer connection state with remote stream
-            if let Some(mut pc_state) = peer_connections_clone.write().get_mut(&peer_id_for_ontrack) {
+            if let Some(mut pc_state) = peer_connections_clone.write().get_mut(&peer_id_for_ontrack)
+            {
                 pc_state.remote_stream = Some(media_stream.clone());
             }
 
             // Update meeting state remote streams
-            meeting_state_clone.remote_streams.write().insert(peer_id_for_ontrack.clone(), media_stream);
+            meeting_state_clone
+                .remote_streams
+                .write()
+                .insert(peer_id_for_ontrack.clone(), media_stream);
         }
     }) as Box<dyn FnMut(_)>);
 
@@ -452,7 +507,8 @@ async fn setup_peer_connection_handlers(
                 tracing::info!("Peer {} connected", peer_id_for_state);
             } else if state == web_sys::RtcPeerConnectionState::Failed
                 || state == web_sys::RtcPeerConnectionState::Disconnected
-                || state == web_sys::RtcPeerConnectionState::Closed {
+                || state == web_sys::RtcPeerConnectionState::Closed
+            {
                 tracing::warn!("Peer {} connection state: {:?}", peer_id_for_state, state);
             }
         }
@@ -649,7 +705,8 @@ async fn handle_candidate(
             }
 
             let ice_candidate = web_sys::RtcIceCandidate::new(&ice_candidate_init).unwrap();
-            let add_ice_promise = pc.add_ice_candidate_with_opt_rtc_ice_candidate(Some(&ice_candidate));
+            let add_ice_promise =
+                pc.add_ice_candidate_with_opt_rtc_ice_candidate(Some(&ice_candidate));
             let _ = JsFuture::from(add_ice_promise).await;
         }
     }
@@ -669,9 +726,12 @@ async fn start_screen_share(
     constraints.set_video(&JsValue::from(true));
     constraints.set_audio(&JsValue::from(true));
 
-    let get_display_media = js_sys::Reflect::get(&media_devices, &"getDisplayMedia".into()).unwrap();
+    let get_display_media =
+        js_sys::Reflect::get(&media_devices, &"getDisplayMedia".into()).unwrap();
     let get_display_media_fn = get_display_media.dyn_into::<js_sys::Function>().unwrap();
-    let promise_val = get_display_media_fn.call1(&media_devices, &constraints).unwrap();
+    let promise_val = get_display_media_fn
+        .call1(&media_devices, &constraints)
+        .unwrap();
     let promise = promise_val.dyn_into::<Promise>().unwrap();
     let stream = JsFuture::from(promise).await.unwrap();
     let media_stream = stream.dyn_into::<MediaStream>().unwrap();
@@ -736,7 +796,9 @@ async fn stop_screen_share(
     constraints.set_video(&JsValue::from(true));
     constraints.set_audio(&JsValue::from(true));
 
-    let get_user_media = media_devices.get_user_media_with_constraints(&constraints).unwrap();
+    let get_user_media = media_devices
+        .get_user_media_with_constraints(&constraints)
+        .unwrap();
     let stream = JsFuture::from(get_user_media).await.unwrap();
     let media_stream = stream.dyn_into::<MediaStream>().unwrap();
 

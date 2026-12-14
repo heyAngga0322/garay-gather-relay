@@ -176,7 +176,7 @@ pub fn validate_message_size(message: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CandidateMessage, SignalMessage, validate_room_id, validate_display_name};
+    use super::{CandidateMessage, SignalMessage, validate_display_name, validate_room_id};
 
     #[test]
     fn parses_webrtc_signals() {

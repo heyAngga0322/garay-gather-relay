@@ -1,9 +1,9 @@
 //! Speaker Detection Hook - Detects active speaker using AudioContext and AnalyserNode
 
 use dioxus::prelude::*;
-use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{AudioContext, AnalyserNode, MediaStreamAudioSourceNode, AudioContextState};
 use gloo_timers::future::TimeoutFuture;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{AnalyserNode, AudioContext, AudioContextState, MediaStreamAudioSourceNode};
 
 use crate::ui::state::meeting::MeetingState;
 
@@ -94,7 +94,8 @@ async fn detect_speakers(
         }
     }
 
-    let mut analysers = std::collections::HashMap::<String, (AnalyserNode, MediaStreamAudioSourceNode)>::new();
+    let mut analysers =
+        std::collections::HashMap::<String, (AnalyserNode, MediaStreamAudioSourceNode)>::new();
 
     // Set up analysers for each remote stream
     let remote_streams = meeting_state.remote_streams.read().clone();
@@ -153,7 +154,8 @@ async fn detect_speakers(
         }
 
         // Update active speaker if volume is above threshold
-        if max_volume > 0.05 { // Threshold for "speaking"
+        if max_volume > 0.05 {
+            // Threshold for "speaking"
             active_speaker.set(loudest_peer);
         } else {
             active_speaker.set(None);

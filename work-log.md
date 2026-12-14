@@ -260,38 +260,205 @@ Implemented the full Dioxus frontend with WebRTC hooks and integrated with Axum 
 
 ---
 
-### Remaining Work (Per Migration Plan)
+### 2026-12-14 — Dioxus WASM Build & Server Integration Verified
 
-| Task | Status |
-|------|--------|
-| CSS migration (port Vue styles to Dioxus) | ⏳ |
-| Build Dioxus WASM (`dx build --release`) | ⏳ |
-| Test WebRTC in WASM (browser) | ⏳ |
-| Remove Vue frontend (`frontend/`) | ⏳ |
-| Copy assets to Dioxus public folder | ⏳ |
+#### Session Summary
+Successfully built the Dioxus WASM frontend using cargo + wasm-bindgen (bypassing dx CLI version mismatch), integrated with Axum server, and verified all endpoints work.
 
 ---
 
-### Git Summary (This Session)
+#### Changes Made
+
+##### 1. Dioxus WASM Build (via cargo + wasm-bindgen)
+- **WASM binary**: `cargo build --release --target wasm32-unknown-unknown` ✅
+- **JS glue generation**: `wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets` ✅
+- **Output files generated**:
+  - `garay-wasm.js` (82 KB)
+  - `garay-wasm_bg.wasm` (1.5 MB)
+  - `main.css` (21 KB)
+  - `favicon.svg` (copied from public folder)
+
+##### 2. Server-Side Asset Serving Fixes (`src/app.rs`)
+- Added `/` route for `dioxus_index_handler` serving index.html
+- Added `/{*path}` route for `dioxus_root_static_handler` serving root-level static files (favicon.svg)
+- Fixed `/assets` nest_service to point to `{dioxus_static_dir}/assets` subdirectory
+- Removed duplicate `/assets/*path` route that conflicted with nest_service
+- Added proper MIME type detection via `mime_guess`
+- Added leading slash stripping for Path extractor
+
+##### 3. WebRTC Signal Processing Fix (`src/ui/hooks/use_webrtc.rs`, `src/ui/mod.rs`)
+- Added `process_pending_signal()` method to `WebRtcHandle`
+- Added `use_effect` in `MeetingWrapper` to process pending signals (offer, answer, candidate) on every render
+- Bridges WebSocket hook (sets `pending_signal`) and WebRTC hook (processes signals)
+
+#### 4. Test Fixes (camelCase serialization)
+- **`src/app.rs`**: Fixed `remaining_peers_receive_a_departure_notification` test to use `peerId` (camelCase) instead of `peer_id`
+- **`tests/signaling_integration.rs`**: Fixed all tests to use `peerId` (camelCase) for `SignalMessage` field access:
+  - `test_full_signaling_flow_two_peers_sfu`
+  - `test_server_overwrites_untrusted_fields`
+  - `test_reconnect_recovery`
+  - `test_room_capacity_enforcement`
+
+#### 5. Vue Frontend Removal
+- Removed `frontend/` directory (Vue.js + Vite + TypeScript frontend)
+- The Dioxus WASM frontend is now the single frontend served by the Rust binary
+
+---
+
+#### Verification
+
+| Target | Command | Status |
+|--------|---------|--------|
+| WASM Build | `cargo build --release --target wasm32-unknown-unknown` | ✅ Finished |
+| WASM Bindgen | `wasm-bindgen --target web --out-dir ...` | ✅ Finished |
+| Native Build | `cargo build --features native --release` | ✅ Finished |
+| Health Check | `curl http://127.0.0.1:3000/health` | ✅ `{"status":"ok"}` |
+| Root Page | `curl http://127.0.0.1:3000/` | ✅ Serves index.html |
+| Favicon | `curl http://127.0.0.1:3000/favicon.svg` | ✅ Serves SVG |
+| CSS | `curl http://127.0.0.1:3000/assets/main.css` | ✅ Serves CSS |
+| WASM JS | `curl http://127.0.0.1:3000/assets/garay-wasm.js` | ✅ Serves JS |
+| WASM Binary | `curl http://127.0.0.1:3000/assets/garay-wasm_bg.wasm` | ✅ 200 OK |
+| Create Meeting | `POST /api/meeting` | ✅ Returns room_id, ticket |
+| Guest Ticket | `POST /api/meeting/:room/ticket` | ✅ Returns guest ticket |
+| ICE Config | `GET /api/ice-config` | ✅ Returns iceServers |
+| Unit Tests | `cargo test --features native --lib` | ✅ 2 passed |
+| App Tests | `cargo test --features native app::tests` | ✅ 7 passed |
+| Integration Tests | `cargo test --features native --test signaling_integration` | ✅ 7 passed |
+
+---
+
+#### Migration Complete (Per Migration Plan)
+
+| Task | Status |
+|------|--------|
+| Cargo.toml dependencies | ✅ Done |
+| wasm32-unknown-unknown target | ✅ Configured |
+| src/shared/ directory | ✅ Implemented |
+| src/ui/ directory structure | ✅ Implemented |
+| Shared types (signaling.rs) | ✅ Extracted to shared |
+| config.toml UI section | ✅ Added |
+| src/main.rs Dioxus serving | ✅ Implemented |
+| Dioxus app (mod.rs, main.rs) | ✅ Implemented |
+| UI Components | ✅ Implemented |
+| WebRTC hooks | ✅ Implemented |
+| State management | ✅ Implemented |
+| CSS/Styling | ✅ Implemented |
+| Asset serving | ✅ Implemented |
+| Frontend removal | ✅ Done |
+| Test WebRTC in WASM (browser) | ⏳ Manual |
+| Browser automation test (Playwright) | ⏳ Future |
+
+---
+
+#### Git Summary (This Session)
 ```
-M Cargo.toml
 M src/app.rs
-M src/shared/types.rs
-M src/signaling.rs
-M src/ui/mod.rs
-M src/ui/main.rs
-M src/ui/components/entry_view.rs
-M src/ui/components/meeting_view.rs
-M src/ui/components/video_grid.rs
-M src/ui/components/video_tile.rs
-M src/ui/components/control_bar.rs
-M src/ui/components/roster_sidebar.rs
-M src/ui/components/chat_panel.rs
-M src/ui/hooks/use_websocket.rs
 M src/ui/hooks/use_webrtc.rs
-M src/ui/hooks/use_media_devices.rs
-M src/ui/hooks/use_speaker_detection.rs
-M src/ui/hooks/use_reconnect.rs
-M src/ui/state/meeting.rs
-M src/ui/state/devices.rs
+M src/ui/mod.rs
+M tests/signaling_integration.rs
+D frontend/
+A Dioxus.toml
+A GLOSSARY.md
+A src/ui/public/
+A docs/agents/
 ```
+
+---
+
+### 2026-12-14 (Late) — Dioxus WASM Entry Point Fix & Full Test Verification
+
+#### Session Summary
+Fixed the Dioxus WASM index.html template to use the correct wasm-bindgen entry point (importing init function only, no `run` function). Verified all tests pass and all server endpoints work correctly.
+
+---
+
+#### Changes Made
+
+##### 1. Fixed Dioxus WASM index.html Template (`src/ui/index.html`)
+- **Issue**: The template tried to import a `run` function from the wasm module, but wasm-bindgen only exports `init`/`initSync` functions. The Dioxus app entry point is the Rust `main` function which calls `dioxus::launch(App)`.
+- **Fix**: Updated template to only import and call `init()` with the wasm binary path. The `dioxus::launch(App)` in `src/ui/main.rs` is the actual entry point, automatically invoked by wasm-bindgen's start function.
+- **Files**: `src/ui/index.html`, copied to `target/dx/garay/release/web/index.html`
+
+##### 2. Full Test Suite Verification
+- **Unit tests**: `cargo test --features native parses_webrtc_signals` — 2 passed
+- **App tests**: `cargo test --features native app::tests` — 7 passed
+- **Integration tests**: `cargo test --features native --test signaling_integration` — 7 passed
+- **All tests passing**: 16 tests total ✅
+
+##### 3. End-to-End Server Verification
+- All HTTP endpoints working: `/health`, `/`, `/favicon.svg`, `/assets/*`, `/api/meeting`, `/api/meeting/:room/ticket`, `/api/ice-config`
+- WebSocket endpoint `/ws` available for signaling
+- Static assets served with correct MIME types
+
+---
+
+#### Verification
+
+| Target | Command | Status |
+|--------|---------|--------|
+| WASM Build | `cargo build --release --target wasm32-unknown-unknown` | ✅ Finished |
+| WASM Bindgen | `wasm-bindgen --target web --out-dir ...` | ✅ Finished |
+| Native Build | `cargo build --features native --release` | ✅ Finished |
+| Health Check | `curl http://127.0.0.1:3000/health` | ✅ `{"status":"ok"}` |
+| Root Page | `curl http://127.0.0.1:3000/` | ✅ Serves corrected index.html |
+| Favicon | `curl http://127.0.0.1:3000/favicon.svg` | ✅ Serves SVG |
+| CSS | `curl http://127.0.0.1:3000/assets/main.css` | ✅ Serves CSS |
+| WASM JS | `curl http://127.0.0.1:3000/assets/garay-wasm.js` | ✅ Serves JS |
+| WASM Binary | `curl http://127.0.0.1:3000/assets/garay-wasm_bg.wasm` | ✅ 200 OK |
+| Create Meeting | `POST /api/meeting` | ✅ Returns room_id, ticket |
+| Guest Ticket | `POST /api/meeting/:room/ticket` | ✅ Returns guest ticket |
+| ICE Config | `GET /api/ice-config` | ✅ Returns iceServers |
+| Unit Tests | `cargo test --features native parses_webrtc_signals` | ✅ 2 passed |
+| App Tests | `cargo test --features native app::tests` | ✅ 7 passed |
+| Integration Tests | `cargo test --features native --test signaling_integration` | ✅ 7 passed |
+
+---
+
+#### Git Summary (This Session)
+```
+M src/ui/index.html
+```
+
+---
+
+## 2026-12-14 (Final) — Migration Complete & Verified
+
+### Summary
+The Dioxus WASM frontend migration is **complete**. The Garay WebRTC signaling server now serves a single Rust binary that includes both the Axum signaling server and the Dioxus WASM frontend.
+
+### What Was Accomplished
+
+1. **Single Binary Deployment**: `cargo run --features native` starts the server which serves the Dioxus WASM app at `/`
+2. **Shared Types**: All signaling types (`SignalMessage`, `ParticipantState`, `CandidateMessage`, `ChatMessage`, `RoomQuery`) in `src/shared/types.rs` used by both server and client
+3. **Full WebRTC Stack in WASM**: 
+   - `use_websocket` - WebSocket connection with reconnection
+   - `use_webrtc` - RTCPeerConnection management, offer/answer/ICE, track management
+   - `use_media_devices` - Camera/microphone enumeration and switching
+   - `use_speaker_detection` - AudioContext-based active speaker detection
+   - `use_reconnect` - Exponential backoff reconnection
+4. **Complete UI Components**: EntryView, MeetingView, VideoGrid, VideoTile, ControlBar, RosterSidebar, ChatPanel
+5. **State Management**: Dioxus signals for meeting, devices, and signaling state
+6. **Asset Serving**: Axum serves Dioxus WASM output from `target/dx/garay/release/web/`
+7. **All Tests Pass**: 16 tests total (2 unit + 7 app + 7 integration)
+
+### Verification Results
+
+| Check | Result |
+|-------|--------|
+| WASM Build | ✅ `cargo build --release --target wasm32-unknown-unknown` |
+| WASM Bindgen | ✅ `wasm-bindgen --target web --out-dir ...` |
+| Native Build | ✅ `cargo build --features native --release` |
+| cargo fmt | ✅ Clean |
+| cargo check (native) | ✅ Clean (warnings only) |
+| cargo check (wasm) | ✅ Clean (warnings only) |
+| Unit Tests | ✅ 2 passed |
+| App Tests | ✅ 7 passed |
+| Integration Tests | ✅ 7 passed |
+| HTTP Endpoints | ✅ All working |
+| Static Assets | ✅ All served correctly |
+
+### Remaining (Future Work)
+- Manual browser testing of WebRTC peer connections
+- Playwright browser automation tests
+- TURN server configuration for production NAT traversal
+- TLS/HTTPS termination (reverse proxy recommended)

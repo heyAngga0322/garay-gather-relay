@@ -1,7 +1,7 @@
 //! Signaling State
 
-use dioxus::prelude::*;
 use crate::shared::types::*;
+use dioxus::prelude::*;
 
 #[derive(Clone, Default)]
 pub struct SignalingState {

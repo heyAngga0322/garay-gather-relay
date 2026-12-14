@@ -30,10 +30,9 @@ pub enum SignalingError {
 // Re-export all shared types for backward compatibility
 pub use crate::shared::types::{
     CandidateMessage, ChatMessage, MAX_CHAT_HISTORY, MAX_CHAT_MESSAGE_LENGTH,
-    MAX_DISPLAY_NAME_LENGTH, MAX_ROOM_ID_LENGTH, MAX_SIGNALING_STATE_BYTES,
-    MAX_WS_MESSAGE_SIZE, ParticipantState, RoomQuery, SignalMessage,
-    validate_chat_message, validate_display_name, validate_message_size,
-    validate_room_id, validate_signal_state,
+    MAX_DISPLAY_NAME_LENGTH, MAX_ROOM_ID_LENGTH, MAX_SIGNALING_STATE_BYTES, MAX_WS_MESSAGE_SIZE,
+    ParticipantState, RoomQuery, SignalMessage, validate_chat_message, validate_display_name,
+    validate_message_size, validate_room_id, validate_signal_state,
 };
 
 #[cfg(test)]

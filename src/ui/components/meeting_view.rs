@@ -4,10 +4,8 @@ use dioxus::prelude::*;
 use web_sys::UrlSearchParams;
 
 use crate::ui::components::{
+    chat_panel::ChatPanel, control_bar::ControlBar, roster_sidebar::RosterSidebar,
     video_grid::VideoGrid,
-    control_bar::ControlBar,
-    roster_sidebar::RosterSidebar,
-    chat_panel::ChatPanel,
 };
 
 #[component]

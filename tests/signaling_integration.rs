@@ -221,15 +221,16 @@ async fn test_full_signaling_flow_two_peers_sfu() {
     let (mut host_ws, host_welcome) = connect_ws(&addr, &room_id, &host_ticket).await;
     let (mut guest_ws, guest_welcome) = connect_ws(&addr, &room_id, &guest_ticket).await;
 
-    let host_peer_id = host_welcome["peer_id"].as_str().unwrap();
-    let guest_peer_id = guest_welcome["peer_id"].as_str().unwrap();
+    // SignalMessage uses camelCase serialization (peerId), not snake_case
+    let host_peer_id = host_welcome["peerId"].as_str().unwrap();
+    let guest_peer_id = guest_welcome["peerId"].as_str().unwrap();
 
     println!("Host peer_id: {}", host_peer_id);
     println!("Guest peer_id: {}", guest_peer_id);
 
     // Host should receive peer-joined for guest (and possibly roster)
     let host_peer_joined = recv_signal_of_type(&mut host_ws, "peer-joined", 3).await;
-    assert_eq!(host_peer_joined["peer_id"], guest_peer_id);
+    assert_eq!(host_peer_joined["peerId"], guest_peer_id);
 
     // Guest's welcome already included the roster (host)
     // Consume any roster message for guest
@@ -311,8 +312,9 @@ async fn test_server_overwrites_untrusted_fields() {
     let (mut host_ws, host_welcome) = connect_ws(&addr, &room_id, &host_ticket).await;
     let (mut guest_ws, guest_welcome) = connect_ws(&addr, &room_id, &guest_ticket).await;
 
-    let host_peer_id = host_welcome["peer_id"].as_str().unwrap();
-    let _guest_peer_id = guest_welcome["peer_id"].as_str().unwrap();
+    // SignalMessage uses camelCase serialization (peerId), not snake_case
+    let host_peer_id = host_welcome["peerId"].as_str().unwrap();
+    let _guest_peer_id = guest_welcome["peerId"].as_str().unwrap();
 
     // Consume peer-joined + roster messages (host receives both for guest)
     recv_signal(&mut host_ws).await; // peer-joined
@@ -363,7 +365,8 @@ async fn test_room_capacity_enforcement() {
     let mut connections = Vec::new();
     for (i, ticket) in tickets.iter().enumerate() {
         let (ws, welcome) = connect_ws(&addr, &room_id, ticket).await;
-        let peer_id = welcome["peer_id"].as_str().unwrap().to_string();
+        // SignalMessage uses camelCase serialization (peerId), not snake_case
+        let peer_id = welcome["peerId"].as_str().unwrap().to_string();
         connections.push((ws, welcome));
         println!("Peer {} connected: {}", i, peer_id);
     }
@@ -524,8 +527,9 @@ async fn test_reconnect_recovery() {
     let (mut host_ws, host_welcome) = connect_ws(&addr, &room_id, &host_ticket).await;
     let (mut guest_ws, guest_welcome) = connect_ws(&addr, &room_id, &guest_ticket).await;
 
-    let host_peer_id = host_welcome["peer_id"].as_str().unwrap();
-    let _guest_peer_id = guest_welcome["peer_id"].as_str().unwrap();
+    // SignalMessage uses camelCase serialization (peerId), not snake_case
+    let host_peer_id = host_welcome["peerId"].as_str().unwrap();
+    let _guest_peer_id = guest_welcome["peerId"].as_str().unwrap();
 
     // Consume peer-joined + roster (host receives both for guest)
     recv_signal(&mut host_ws).await; // peer-joined
@@ -537,19 +541,19 @@ async fn test_reconnect_recovery() {
 
     // Guest receives peer-left (and possibly roster)
     let peer_left = recv_signal_of_type(&mut guest_ws, "peer-left", 3).await;
-    assert_eq!(peer_left["peer_id"], host_peer_id);
+    assert_eq!(peer_left["peerId"], host_peer_id);
 
     // Host reconnects with same ticket (should fail - ticket consumed)
     // For reconnect, need new ticket or use host ticket again
     let (mut host_ws2, host_welcome2) = connect_ws(&addr, &room_id, &host_ticket).await;
-    let new_host_peer_id = host_welcome2["peer_id"].as_str().unwrap();
+    let new_host_peer_id = host_welcome2["peerId"].as_str().unwrap();
 
     // Should get new peer ID
     assert_ne!(new_host_peer_id, host_peer_id);
 
     // Guest receives new peer-joined (and possibly roster)
     let peer_joined = recv_signal_of_type(&mut guest_ws, "peer-joined", 3).await;
-    assert_eq!(peer_joined["peer_id"], new_host_peer_id);
+    assert_eq!(peer_joined["peerId"], new_host_peer_id);
 
     host_ws2.close(None).await.unwrap();
     guest_ws.close(None).await.unwrap();
