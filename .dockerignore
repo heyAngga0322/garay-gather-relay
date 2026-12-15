@@ -1,0 +1,56 @@
+# Exclude build artifacts and cache
+target/
+**/target/
+
+# Exclude IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Exclude git files
+.git/
+.gitignore
+
+# Exclude documentation (not needed in build)
+*.md
+!README.md
+docs/
+
+# Exclude test files
+tests/
+**/*_test.rs
+**/test_*.rs
+
+# Exclude local config
+config.toml
+config.toml.local
+
+# Exclude Cargo lock file from host (we copy it explicitly)
+# Cargo.lock is needed for reproducible builds
+
+# Exclude Docker files (we're already in the build context)
+Dockerfile*
+docker-compose*.yml
+.dockerignore
+
+# Exclude development scripts and logs
+*.log
+*.tmp
+*.temp
+.env
+.env.*
+
+# Exclude WASM build output (built inside container)
+target/dx/
+
+# Exclude node_modules if any
+node_modules/
+
+# Exclude coverage reports
+coverage/
+lcov.info
+
+# Exclude benchmarks
+benches/

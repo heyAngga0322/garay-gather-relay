@@ -1,6 +1,8 @@
-# Multi-stage Dockerfile for Garay WebRTC Signaling Server
-# Stage 1: Build Rust backend
-FROM rust:1.83-slim-bookworm AS rust-builder
+# Multi-stage Dockerfile for Garay WebRTC Signaling Server (Dioxus WASM)
+# Optimized with cargo-chef for fast dependency caching
+
+# Stage 1: Prepare build environment
+FROM rust:1.100-slim-bookworm AS chef
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -9,35 +11,43 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Install cargo-chef for dependency caching
+RUN cargo install cargo-chef
+
+# Install wasm32 target
+RUN rustup target add wasm32-unknown-unknown
+
+# Install dioxus-cli 0.6.x
+RUN cargo install dioxus-cli --version 0.6.3
+
 WORKDIR /app
 
-# Copy Cargo files first for dependency caching
+# Stage 2: Build dependencies (cached layer)
+FROM chef AS planner
 COPY Cargo.toml Cargo.lock ./
+RUN cargo chef prepare --recipe-path recipe.json
 
-# Create dummy source to cache dependencies
-RUN mkdir src && echo "fn main() {}" > src/main.rs
-RUN cargo fetch
+# Stage 3: Build with cached dependencies
+FROM chef AS builder
+COPY --from=planner /app/recipe.json recipe.json
 
-# Copy actual source and build
+# Build dependencies only (cached if Cargo.toml/Cargo.lock unchanged)
+RUN cargo chef cook --release --features native --recipe-path recipe.json
+
+# Install wasm32 target (needed for WASM build)
+RUN rustup target add wasm32-unknown-unknown
+
+# Copy source and build application
 COPY src ./src
-RUN cargo build --release
+COPY Dioxus.toml ./
 
-# Stage 2: Build Vue.js frontend
-FROM node:22-slim AS frontend-builder
+# Build native binary
+RUN cargo build --release --features native
 
-WORKDIR /app/frontend
+# Build WASM frontend using dioxus-cli
+RUN dx build --release --platform web
 
-# Copy package files for dependency caching
-COPY frontend/package.json frontend/bun.lock ./
-
-# Install dependencies (using npm since bun.lock may not work with npm ci)
-RUN npm ci
-
-# Copy frontend source and build
-COPY frontend/ .
-RUN npm run build
-
-# Stage 3: Runtime
+# Stage 4: Runtime
 FROM debian:bookworm-slim AS runtime
 
 # Install runtime dependencies
@@ -52,16 +62,16 @@ RUN groupadd -r garay && useradd -r -g garay -d /app -s /sbin/nologin garay
 
 WORKDIR /app
 
-# Copy binary from rust-builder
-COPY --from=rust-builder /app/target/release/garay /app/garay
+# Copy binary from builder
+COPY --from=builder /app/target/release/garay /app/garay
 
-# Copy built frontend from frontend-builder
-COPY --from=frontend-builder /app/web /app/web
+# Copy WASM frontend assets
+COPY --from=builder /app/target/dx/garay/release/web /app/web
 
-# Copy config example as default config
+# Copy config example as default config (can be overridden by mounting config.toml)
 COPY config.toml.example /app/config.toml
 
-# Create directory for TLS certificates (if mounted)
+# Create directory for TLS certificates (can be mounted)
 RUN mkdir -p /app/certs && chown -R garay:garay /app/certs
 
 # Set static directory for frontend assets
