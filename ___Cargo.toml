@@ -1,0 +1,123 @@
+[package]
+name = "garay"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "garay"
+path = "src/lib.rs"
+
+[[bin]]
+name = "garay"
+path = "src/main.rs"
+required-features = ["native"]
+
+[[bin]]
+name = "garay-wasm"
+path = "src/ui/main.rs"
+required-features = []
+
+# Common dependencies (always included)
+[dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+config = { version = "0.15", features = ["toml", "json"], default-features = false }
+dirs = "5.0"
+dioxus = { version = "0.6", features = ["web", "router", "fullstack"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std", "async-await", "io"] }
+hmac = "0.12"
+js-sys = "0.3"
+metrics = "0.22"
+rand = { version = "0.9", default-features = false, features = ["thread_rng"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde-wasm-bindgen = "0.6"
+sha1 = "0.10"
+thiserror = "1.0"
+time = "0.3"
+tower = { version = "0.4", features = ["util"], optional = true }
+uuid = { version = "1.0", features = ["v4", "serde", "js"] }
+chrono = { version = "0.4", features = ["wasmbind"] }
+mime_guess = "2.0"
+tower-http = { version = "0.5", features = ["trace", "fs"], optional = true }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+url = "2.5.9"
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.78"
+web-sys = { version = "0.3", features = [
+    "RtcPeerConnection", "RtcSessionDescription", "RtcIceCandidate",
+    "MediaStream", "MediaStreamTrack", "MediaDevices",
+    "Navigator", "Window", "Document", "Element",
+    "HtmlVideoElement", "HtmlElement", "Event",
+    "RtcDataChannel", "RtcConfiguration", "RtcIceServer",
+    "RtcPeerConnectionIceEvent", "RtcTrackEvent",
+    "MediaStreamConstraints", "MediaTrackConstraints",
+    "AudioContext", "AnalyserNode", "MediaStreamAudioSourceNode",
+    "GainNode", "AudioBufferSourceNode", "AudioWorkletNode",
+    "Performance",
+    "Blob", "BlobPropertyBag", "Url", "UrlSearchParams",
+    "console", "Storage",
+    "HtmlInputElement", "HtmlButtonElement", "HtmlSelectElement",
+    "EventTarget", "MessageEvent", "CloseEvent", "ErrorEvent",
+    "KeyboardEvent", "MouseEvent", "FocusEvent", "ClipboardEvent",
+    "RtcPeerConnectionState", "RtcRtpSender", "RtcRtpReceiver",
+    "RtcIceCandidateInit", "AudioContextState",
+    "RtcSdpType", "RtcRtpTransceiverInit", "RtcRtpTransceiverDirection",
+] }
+x509-parser = "0.16"
+getrandom = { version = "0.2", features = [] }
+gloo-net = { version = "0.2", features = ["websocket"] }
+gloo-timers = { version = "0.2", features = ["futures"] }
+
+# Native-only dependencies (server-side WebRTC, TLS, etc.)
+# These are optional and only enabled with the "native" feature
+axum = { version = "0.8.9", features = ["ws", "json", "query", "macros", "http1"], default-features = false, optional = true }
+governor = { version = "0.10.4", features = ["std"], optional = true }
+metrics-exporter-prometheus = { version = "0.13", optional = true }
+rcgen = { version = "0.14", optional = true }
+rtc = { version = "0.21.4", optional = true }
+rustls = { version = "0.23.46", optional = true }
+rustls-pemfile = { version = "1.0", optional = true }
+tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal"], default-features = false, optional = true }
+tokio-rustls = { version = "0.26", optional = true }
+tokio-tungstenite = { version = "0.27", features = ["rustls"], optional = true }
+webrtc = { version = "0.21.4", optional = true }
+
+[features]
+default = []
+native = [
+    "axum",
+    "governor",
+    "metrics-exporter-prometheus",
+    "rcgen",
+    "rtc",
+    "rustls",
+    "rustls-pemfile",
+    "tokio",
+    "tokio-rustls",
+    "tokio-tungstenite",
+    "tower",
+    "tower-http",
+    "webrtc",
+]
+wasm = ["getrandom/js"]
+
+[dev-dependencies]
+libc = "0.2"
+reqwest = { version = "0.13", features = ["json"] }
+serial_test = "3.0"
+tokio-tungstenite = { version = "0.27", features = ["rustls"] }
+wasm-bindgen-test = "0.3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+[profile.dev]
+#debug = true
+opt-level = 0
+debug = "line-tables-only"
+incremental = true
+lto = "off"
+codegen-units = 256

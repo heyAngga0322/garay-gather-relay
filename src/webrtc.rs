@@ -686,6 +686,7 @@ impl WebRtcAgent {
                                 | TrackRemoteEvent::OnEnding
                                 | TrackRemoteEvent::OnEnded,
                             ) | None => break,
+                            Some(_) => continue, // Non-exhaustive enum, handle future variants
                         };
 
                         // Check for stalled relay (no packets for 30 seconds)

@@ -1,6 +1,6 @@
 # Garay User Guide
 
-**Garay (Gather Relay)** — A Rust WebRTC meeting server with SFU relay, guest-meeting flow, room admission, role-aware moderation, and browser-based media negotiation.
+**Garay (Gather Relay)** — A Rust WebRTC meeting server with SFU relay, guest-meeting flow, room admission, role-aware moderation, and browser-based media negotiation. **Single binary deployment with Dioxus WASM frontend.**
 
 ---
 
@@ -28,6 +28,7 @@ Garay is a small-group meeting server (max 4 peers by default) that provides:
 - **Screen sharing, device switching, reconnect recovery** — Full meeting lifecycle support
 - **Role-aware moderation** — Host can mute, admit, remove participants; room lock/lobby
 - **Observability** — Structured JSON logging, Prometheus metrics, health/readiness/liveness endpoints
+- **Single binary** — `cargo run --features native` serves both signaling server and Dioxus WASM frontend
 
 ### Current Status
 
@@ -37,7 +38,7 @@ Garay is a small-group meeting server (max 4 peers by default) that provides:
 |---------|--------|
 | Room creation & tickets | ✅ Working |
 | WebRTC SFU relay | ✅ Validated (4 peers, 0% packet loss) |
-| Browser UI | ✅ Embedded at `/` |
+| Browser UI (Dioxus WASM) | ✅ Embedded at `/` |
 | Health/metrics endpoints | ✅ `/health`, `/ready`, `/live`, `/metrics` |
 | TLS/HTTPS | ⚠️ Requires reverse proxy |
 | TURN/STUN | ⚠️ Configurable, not production-ready |
@@ -51,22 +52,36 @@ Garay is a small-group meeting server (max 4 peers by default) that provides:
 
 - Rust 1.85+ (edition 2024)
 - Tokio runtime (included)
+- `wasm32-unknown-unknown` target: `rustup target add wasm32-unknown-unknown`
+- `wasm-bindgen-cli`: `cargo install wasm-bindgen-cli`
 - Optional: Docker, coturn for TURN
 
-### Run Locally
+### Run Locally (Development)
 
 ```bash
 # Clone and build
 git clone <repo>
 cd webrtc-axum
 
-# Run server (listens on 0.0.0.0:3000)
-cargo run
+# Install WASM tooling (one-time)
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli
 
-# Or run with custom config
-GARAY__SERVER__BIND_ADDRESS=0.0.0.0:3000 \
-GARAY__SERVER__MAX_PEERS_PER_ROOM=4 \
-cargo run
+# Build WASM frontend
+cargo build --release --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay.wasm
+
+# Run server (listens on 0.0.0.0:3000, serves WASM at /)
+cargo run --features native
+```
+
+### Run Locally (Production Build)
+
+```bash
+# Full release build
+cargo build --release --features native --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay.wasm
+cargo run --features native --release
 ```
 
 ### Health Check
@@ -106,17 +121,39 @@ Open browser to: `http://localhost:3000/`
 └─────────────────────────────────────────────────────────────┘
 ```
 
+### Single Binary Structure
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      Single Binary (cargo run)                  │
+├─────────────────────────────────────────────────────────────────┤
+│  Axum Server                                                    │
+│  ├── REST API (/api/*)                                          │
+│  ├── WebSocket Signaling (/ws)                                  │
+│  ├── Metrics (/metrics)                                         │
+│  ├── Health/Ready/Live                                          │
+│  └── Static File Serving (Dioxus WASM + assets)                │
+│                                                                  │
+│  Dioxus WASM App (served at /)                                  │
+│  ├── EntryView (create/join room)                               │
+│  ├── MeetingView (video grid, controls, chat)                   │
+│  ├── Shared Types (SignalMessage, ParticipantState, etc.)       │
+│  └── WebRTC Logic (via web-sys RTCPeerConnection)               │
+└─────────────────────────────────────────────────────────────────┘
+```
+
 ### Module Responsibilities
 
 | Module | Purpose |
 |--------|---------|
 | `src/main.rs` | Entry point, config loading, logging, metrics, server startup |
-| `src/app.rs` | Meeting creation, tickets, room membership, WebSocket lifecycle, routing |
-| `src/signaling.rs` | Wire format (SignalMessage), validation, room IDs, ICE candidates |
-| `src/ui.rs` | Embedded browser UI (HTML/JS), create/join, media negotiation, recovery |
-| `src/webrtc.rs` | SFU relay (WebRtcAgent), peer connections, SDP/ICE, track fanout, RTP forwarding |
+| `src/app.rs` | Meeting creation, tickets, room membership, WebSocket lifecycle, routing, **Dioxus WASM static file serving** |
 | `src/config.rs` | Configuration via TOML + `GARAY__` env vars |
+| `src/signaling.rs` | Wire format (SignalMessage), validation, room IDs, ICE candidates |
+| `src/shared/types.rs` | **Shared types** (SignalMessage, ParticipantState, CandidateMessage, ChatMessage, RoomQuery) used by server + WASM |
+| `src/webrtc.rs` | SFU relay (WebRtcAgent), peer connections, SDP/ICE, track fanout, RTP forwarding |
 | `src/metrics.rs` | Prometheus metrics definitions |
+| `src/ui/` | **Dioxus WASM frontend** (components, hooks, state, routing) |
 
 ### Meeting Lifecycle
 
@@ -337,11 +374,18 @@ Host (peer-A)                          Server                          Guest (pe
 ### Docker (Multi-Stage)
 
 ```dockerfile
-# Dockerfile - Build stage
+# Dockerfile - Build stage (includes WASM build)
 FROM rust:1.85-slim AS builder
 WORKDIR /app
+
+# Install WASM target
+RUN rustup target add wasm32-unknown-unknown
+RUN cargo install wasm-bindgen-cli
+
 COPY . .
-RUN cargo build --release
+RUN cargo build --release --features native --target wasm32-unknown-unknown && \
+    wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay.wasm && \
+    cargo build --release --features native
 
 # Runtime stage
 FROM debian:bookworm-slim
@@ -363,6 +407,8 @@ docker run -p 3000:3000 \
   -e GARAY__ALLOWED_ORIGINS=https://your-domain.com \
   garay
 ```
+
+**Note**: The entire application (server + WASM frontend) is a single binary. No separate Node.js build stage required.
 
 ### Docker Compose (Dev Stack)
 
@@ -725,37 +771,48 @@ wscat -c "ws://localhost:3000/ws?room=test&ticket=guest:test:nonce"
 ### Run Tests
 
 ```bash
-# Unit tests
-cargo test --lib
+# Unit tests (native + WASM)
+cargo test --features native --lib
+cargo test --target wasm32-unknown-unknown --lib
 
 # Integration tests (real WebSocket clients)
-cargo test --test signaling_integration
+cargo test --features native --test signaling_integration
 
 # Four-peer acceptance test (60s)
-cargo test four_peer_all_publishers_acceptance -- --nocapture
+cargo test --features native four_peer_all_publishers_acceptance -- --nocapture
 
-# Browser tests (Playwright)
-npm ci
-npx playwright install chromium
-npm run test:browser -- --reporter=list
+# All tests
+cargo test --features native
 ```
 
 ### Code Style
 
 ```bash
 cargo fmt --check
-cargo check
-cargo clippy
+cargo check --features native
+cargo check --target wasm32-unknown-unknown
+cargo clippy --features native
 ```
 
-### Fix libsimdjson (Playwright)
+### Build Commands
 
 ```bash
-# If Playwright fails: "libsimdjson.so.36 not found"
-./fix-libsimdjson.sh
-# or manually:
-sudo ln -sf /usr/lib/libsimdjson.so.37 /usr/lib/libsimdjson.so.36
+# Development build (WASM + native)
+cargo build --target wasm32-unknown-unknown
+cargo build --features native
+
+# Release build (WASM + native)
+cargo build --release --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay.wasm
+cargo build --release --features native
+
+# Run with custom config
+GARAY__SERVER__MAX_PEERS_PER_ROOM=3 cargo run --features native
 ```
+
+### Browser Tests (Future Work)
+
+Playwright browser tests for the Dioxus frontend are currently being updated. The previous Vue.js test suite has been removed. New Dioxus-compatible browser tests are a future work item.
 
 ---
 

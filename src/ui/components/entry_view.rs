@@ -1,7 +1,6 @@
 //! Entry View Component - Create or Join Room
 
 use dioxus::prelude::*;
-use dioxus_router::prelude::*;
 use uuid::Uuid;
 use web_sys::window;
 

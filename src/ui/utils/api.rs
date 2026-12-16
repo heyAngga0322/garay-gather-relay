@@ -1,13 +1,14 @@
 //! API Client
 
-use dioxus::prelude::*;
-
-pub async fn create_meeting(display_name: &str) -> Result<serde_json::Value, String> {
+pub async fn create_meeting(_display_name: &str) -> Result<serde_json::Value, String> {
     // TODO: Implement API call
     Ok(serde_json::json!({}))
 }
 
-pub async fn join_meeting(room_id: &str, display_name: &str) -> Result<serde_json::Value, String> {
+pub async fn join_meeting(
+    _room_id: &str,
+    _display_name: &str,
+) -> Result<serde_json::Value, String> {
     // TODO: Implement API call
     Ok(serde_json::json!({}))
 }

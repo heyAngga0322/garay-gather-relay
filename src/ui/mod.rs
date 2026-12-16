@@ -8,15 +8,12 @@ pub mod state;
 pub mod utils;
 
 use dioxus::prelude::*;
-use dioxus_router::prelude::*;
 
 use crate::ui::components::meeting_view::MeetingView;
 use crate::ui::hooks::{
-    use_media_devices::{MediaDevicesHandle, use_media_devices},
-    use_reconnect::{ReconnectHandle, use_reconnect},
-    use_speaker_detection::{SpeakerDetectionHandle, use_speaker_detection},
-    use_webrtc::{WebRtcHandle, use_webrtc},
-    use_websocket::{WebSocketHandle, use_websocket},
+    use_media_devices::use_media_devices, use_reconnect::use_reconnect,
+    use_speaker_detection::use_speaker_detection, use_webrtc::use_webrtc,
+    use_websocket::use_websocket,
 };
 use crate::ui::state::{devices::DevicesState, meeting::MeetingState, signaling::SignalingState};
 

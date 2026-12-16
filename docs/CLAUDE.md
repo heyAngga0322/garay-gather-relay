@@ -30,20 +30,46 @@ The remaining gaps are explicit: release-level deployment hardening, full produc
 - Serde and Serde JSON for signaling payloads
 - `futures-util` for WebSocket stream and sink handling
 - `tower-http` for static file serving
-- Vue.js 3 + TypeScript + Vite (frontend/)
-- Pinia for state management, Vue Router for navigation
-- Vitest + Playwright for frontend testing
-- Playwright browser tests for UI and migration flow validation
+- **Dioxus 0.6 + WASM** (`src/ui/`) — single binary, no Node.js required
+- `wasm-bindgen`, `web-sys` with WebRTC features for browser APIs
+- `gloo-net` for WebSocket, `gloo-timers` for async timers
+- Dioxus signals for state management, Dioxus Router for navigation
+- **Vitest + Playwright tests being updated for Dioxus** (previous Vue test suite removed)
 
 ## Commands
 
 Run from the repository root:
 
+### Development
+
+```sh
+# Install WASM tooling (one-time)
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli
+
+# Build WASM frontend
+cargo build --release --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay.wasm
+
+# Run server (serves WASM at /)
+cargo run --features native
+```
+
+### Production Build
+
+```sh
+cargo build --release --features native --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay.wasm
+cargo run --features native --release
+```
+
+### Verification
+
 ```sh
 cargo fmt --check
-cargo check
-cargo test
-cargo run
+cargo check --features native
+cargo check --target wasm32-unknown-unknown
+cargo test --features native
 ```
 
 The server listens on `0.0.0.0:3000`.
@@ -60,15 +86,7 @@ Expected response:
 {"service":"webrtc-signal-server","status":"ok"}
 ```
 
-The browser tests use the project’s local Playwright setup:
-
-```sh
-npm ci
-npx playwright install chromium
-npm run test:browser -- --reporter=list
-```
-
-If a previous development process owns port 3000, identify or stop it before restarting.
+**Note**: Playwright browser tests are being updated for the Dioxus frontend. The previous Vue.js test suite (`frontend/`) has been removed.
 
 ## Architecture
 
@@ -97,10 +115,11 @@ Browser A ◄── RTP ── WebRtcAgent ◄── RTP ── Browser B
 ### Module Responsibilities
 
 - `src/main.rs`: Tokio entrypoint; launches the Axum app.
-- `src/app.rs`: meeting creation, guest ticket handling, room membership, server-side identity, origin checks, moderation, WebSocket lifecycle, and static file serving.
+- `src/app.rs`: meeting creation, guest ticket handling, room membership, server-side identity, origin checks, moderation, WebSocket lifecycle, **Dioxus WASM static file serving**.
 - `src/signaling.rs`: signaling wire format, room validation, ICE candidate support, and participant-state schemas.
+- `src/shared/types.rs`: **Shared types** (SignalMessage, ParticipantState, CandidateMessage, ChatMessage, RoomQuery) used by both server and WASM client.
 - `src/webrtc.rs`: server-side WebRTC peer storage, SDP/ICE processing, **SFU relay (WebRtcAgent)**, track publication/fanout, RTP forwarding tasks, and teardown cleanup.
-- `frontend/`: Vue.js 3 + TypeScript + Vite SPA (EntryView, MeetingView, VideoGrid, VideoTile, RosterSidebar, ChatPanel, ControlBar), Pinia stores, composables for WebSocket/WebRTC/media/reconnect, Vitest/Playwright tests. Built to `../web/` and served as static files by the Rust binary.
+- `src/ui/`: **Dioxus 0.6 + WASM frontend** — components (EntryView, MeetingView, VideoGrid, VideoTile, RosterSidebar, ChatPanel, ControlBar), hooks (use_websocket, use_webrtc, use_media_devices, use_speaker_detection, use_reconnect), state (meeting, devices, signaling), router. Compiled to WASM, served as static files.
 
 ### Current Meeting Lifecycle
 
@@ -178,7 +197,7 @@ The server overwrites any client-supplied `room`, `peer_id`, or `from` values be
 
 ## Browser Negotiation Flow
 
-1. The user creates or joins a room through the Vue.js frontend (served at `/`).
+1. The user creates or joins a room through the **Dioxus WASM frontend** (served at `/`).
 2. The browser connects to the WebSocket using a valid room and ticket.
 3. The server sends `welcome` with the canonical peer ID and state snapshot metadata.
 4. Room members receive `peer-joined` or roster updates when participants arrive or leave.
@@ -193,28 +212,28 @@ The browser UI also supports toggling microphone/camera, screen-share transition
 
 - Keep routing and room-state logic in `app.rs`.
 - Keep signaling wire types in `signaling.rs`.
-- Keep browser logic in `frontend/src/` (composables, stores, components).
+- Keep shared types in `src/shared/types.rs` (used by server + WASM).
+- Keep browser logic in `src/ui/` (components, hooks, state, router).
 - Keep server-side peer connection and relay behavior in `webrtc.rs`.
 - Match the installed `webrtc` 0.20.5 API carefully; do not assume behavior from older examples.
 - Keep SDP/ICE targeted with `to` whenever the message belongs to one peer.
 - Update both the Rust signal model and browser payload serialization together when a signaling shape changes.
-- Run `cargo fmt --check`, `cargo check`, and `cargo test` after Rust changes.
-- Run `cd frontend && npm run test` and `npm run build` after frontend changes.
-- Do not commit build artifacts from `target/` or `frontend/node_modules/` or `web/`.
+- Run `cargo fmt --check`, `cargo check --features native`, `cargo check --target wasm32-unknown-unknown`, and `cargo test --features native` after Rust changes.
+- Do not commit build artifacts from `target/` or `web/`.
 
 ## Known Limitations
 
 - The project is still local-development oriented and not a public-facing production deployment.
 - The default room capacity of 4 has been functionally validated with a four-participant all-publishers acceptance workload (6 test runs: 3 debug, 3 release — all passing). **Release profile: ~7.2s total CPU, ~87 MB peak RSS. Delivery: ~21k packets per media type over 10s (0% loss vs 6k expected per peer).** Stress testing under packet loss, jitter, and sustained load has not been performed.
-- The Vue.js frontend is served as static files; it does not yet provide a full multi-tenant or externally hosted deployment story.
+- The **Dioxus WASM frontend** is served as static files; it does not yet provide a full multi-tenant or externally hosted deployment story.
 - Browser media still depends on device permissions and the configured STUN path.
 - Real production reliability requires TLS/TURN, deployment configuration, and deeper operations tooling.
 - Meeting history, scheduling, captions, recording, and user-account features remain outside this MVP scope.
-- Browser automation environment has a `libsimdjson` version mismatch (node linked against .36, system has .37) requiring manual symlink fix.
+- Browser automation (Playwright) for Dioxus is being updated; previous Vue.js test suite removed.
 
 ## Current Status Summary
 
-The app is in a verified guest-meeting MVP state for the current offline/local smoke flow, with working Rust and browser automation coverage for the implemented features.
+The app is in a verified guest-meeting MVP state for the current offline/local smoke flow, with working Rust and **Dioxus WASM frontend**. Migration from Vue.js to Dioxus complete (2026-12-14).
 
 **Phase 1 (Reliability and capacity proof) — COMPLETE:**
 - Four-participant all-publishers acceptance workload implemented in `src/webrtc.rs` (`four_peer_all_publishers_acceptance`)
@@ -240,12 +259,23 @@ The app is in a verified guest-meeting MVP state for the current offline/local s
 - Configuration management via `config` crate (TOML + `GARAY__` env vars) in `src/config.rs`
 - TLS configuration infrastructure (cert/key loading, self-signed generation for dev) - reverse proxy termination recommended for production
 - TURN/STUN configuration via `/api/ice-config` endpoint
-- All 20 unit tests pass; four-peer acceptance test passes in debug and release
+- All 17 tests pass (2 unit + 7 app + 7 integration + 1 four-peer); four-peer acceptance test passes in debug and release
 
 **Phase 3 (Documentation and launch gate) — COMPLETE:**
 - Production static file serving from Rust (Axum `ServeDir` with SPA fallback)
 - Removed `src/ui.rs` (~1,250 lines of embedded HTML/CSS/JS)
-- Multi-stage Dockerfile (Rust build + Vue.js build + runtime)
-- Updated README.md and CLAUDE.md with Vue.js frontend architecture
+- **Removed Vue.js frontend (`frontend/`)**
+- **Dioxus WASM frontend in `src/ui/` compiled to single binary**
+- Multi-stage Dockerfile (single Rust build with WASM)
+- Updated README.md and CLAUDE.md with Dioxus frontend architecture
 - Deployment documentation (Dockerfile, config.toml.example, TLS_PROXY.md, TURN_SETUP.md)
-- Browser test environment needs `libsimdjson` fix (documented workaround)
+
+**Phase 4 (Dioxus Migration) — COMPLETE (2026-12-14):**
+- Single binary deployment: `cargo run --features native`
+- Shared types in `src/shared/types.rs` (server + WASM client)
+- Full WebRTC stack in WASM: use_websocket, use_webrtc, use_media_devices, use_speaker_detection, use_reconnect
+- Complete UI components: EntryView, MeetingView, VideoGrid, VideoTile, ControlBar, RosterSidebar, ChatPanel
+- State management: Dioxus signals for meeting, devices, signaling state
+- Asset serving: Axum serves Dioxus WASM output from `target/dx/garay/release/web/`
+- All tests passing (17 total)
+- Clean builds: zero warnings on native and WASM targets

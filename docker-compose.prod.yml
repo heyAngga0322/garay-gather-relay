@@ -1,0 +1,78 @@
+# docker-compose.prod.yml - Production deployment for Garay
+# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# For TURN support: docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.turn.yml up -d
+#
+# Required files (create before deploying):
+# - config.toml (copy from config.toml.example and customize)
+# - ./certs/server.crt and ./certs/server.key (or use Caddy/Traefik for auto-HTTPS)
+# - ./coturn/turnserver.conf (if using TURN profile)
+
+services:
+  garay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: garay
+    restart: unless-stopped
+    # Don't publish port 3000 directly in production - use reverse proxy
+    # ports:
+    #   - "3000:3000"
+    expose:
+      - "3000"
+    environment:
+      - GARAY__BIND_ADDRESS=0.0.0.0:3000
+      - GARAY__LOG_FORMAT=json
+      - GARAY__LOG_LEVEL=info
+      - GARAY__MAX_PEERS_PER_ROOM=4
+      - GARAY__ALLOWED_ORIGINS=https://meet.example.com
+      - APP_ENV=production
+    volumes:
+      # Mount config.toml for runtime configuration (read-only)
+      - ./config.toml:/app/config.toml:ro
+      # Mount TLS certificates (read-only)
+      - ./certs:/app/certs:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    networks:
+      - garay-network
+    # Security hardening
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+  # Reverse proxy with automatic HTTPS (Caddy)
+  # Alternative: use nginx (see TLS_PROXY.md) or Traefik
+  caddy:
+    image: caddy:2-alpine
+    container_name: garay-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"  # HTTP/3
+    environment:
+      - DOMAIN=meet.example.com
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - garay-network
+    depends_on:
+      - garay
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  garay-network:
+    driver: bridge

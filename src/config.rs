@@ -145,7 +145,9 @@ fn default_rsa_key_size() -> usize {
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct TurnConfig {
     pub urls: Vec<String>,
+    #[serde(default)]
     pub username: String,
+    #[serde(default)]
     pub credential: String,
     /// Optional TURN REST API configuration for ephemeral credentials
     #[serde(default)]
@@ -308,15 +310,29 @@ impl ServerConfig {
 
     /// Validate TURN/STUN URL format
     fn validate_turn_url(url: &str) -> Result<(), ConfigError> {
-        let parsed = Url::parse(url)
-            .map_err(|e| ConfigError::TurnConfigError(format!("Invalid URL '{}': {}", url, e)))?;
-        let scheme = parsed.scheme();
+        // WebRTC ICE URLs use format like "stun:host:port" or "turn:host:port?transport=udp"
+        // Url::parse expects "scheme://host:port", so we need to handle the WebRTC format
+        let (scheme, rest) = url.split_once(':').ok_or_else(|| {
+            ConfigError::TurnConfigError(format!("Invalid URL format '{}': missing scheme", url))
+        })?;
+
         if !matches!(scheme, "stun" | "stuns" | "turn" | "turns") {
             return Err(ConfigError::TurnConfigError(format!(
                 "Invalid URL scheme '{}' in '{}'. Must be one of: stun, stuns, turn, turns",
                 scheme, url
             )));
         }
+
+        // Parse the rest as a URL with the scheme added back
+        let normalized = if rest.starts_with("//") {
+            format!("{}:{}", scheme, rest)
+        } else {
+            format!("{}://{}", scheme, rest)
+        };
+
+        let parsed = Url::parse(&normalized)
+            .map_err(|e| ConfigError::TurnConfigError(format!("Invalid URL '{}': {}", url, e)))?;
+
         if parsed.host_str().is_none() {
             return Err(ConfigError::TurnConfigError(format!(
                 "Missing host in URL: {}",

@@ -34,7 +34,7 @@ pub fn ChatPanel() -> Element {
     let meeting_state = use_context::<MeetingState>();
     let chat_messages = meeting_state.chat_messages.read().clone();
     let my_peer_id = meeting_state.peer_id.read().clone();
-    let my_name = meeting_state
+    let _my_name = meeting_state
         .participants
         .read()
         .iter()

@@ -1,17 +1,18 @@
 # Garay (Gather Relay)
 
-Garay (Gather Relay) is a small-group meeting prototype built with Rust, Axum, Tokio, and the `webrtc` crate. It serves a Vue.js meeting UI, manages room membership and signaling over WebSockets, and relays encoded RTP through server-side WebRTC peer connections. Garay is not yet a production-ready meeting service.
+Garay (Gather Relay) is a small-group meeting prototype built with Rust, Axum, Tokio, and the `webrtc` crate. It serves a **Dioxus WASM** meeting UI (compiled to WebAssembly and served by the Rust binary), manages room membership and signaling over WebSockets, and relays encoded RTP through server-side WebRTC peer connections. Garay is not yet a production-ready meeting service.
 
 Each browser establishes a WebRTC connection to the Rust server. The server forwards incoming RTP to the other participants in the room; media is not sent directly between browsers.
 
 ## Features
 
 - Axum HTTP server with `/`, `/health`, `/ready`, `/live`, `/metrics`, `/api/meeting`, `/api/meeting/:room/ticket`, `/api/ice-config`, and room-scoped `/ws` endpoints
+- **Single binary deployment**: `cargo run --features native` serves both the signaling server and the Dioxus WASM frontend
 - Server-assigned peer identities and in-memory room membership
 - Server-side SDP offer/answer handling, ICE exchange, and queued renegotiation
 - RTP forwarding between participants through server-side peer connections (SFU relay)
 - Late-join replay of existing publications
-- **Vue.js frontend** (`frontend/`) with Vite build system, served as static files from the Rust binary
+- **Dioxus WASM frontend** (`src/ui/`) compiled to WebAssembly, served as static files from the Rust binary — no Node.js/npm/Vite required
 - Meeting creation and guest admission using short-lived join tickets with role (host/guest)
 - Participant roster, local preview, remote media tiles, and mic/camera controls
 - Grid and active-speaker presentation with pin controls
@@ -37,11 +38,13 @@ Each browser establishes a WebRTC connection to the Rust server. The server forw
 - **TLS configuration infrastructure** (cert/key loading, self-signed generation for dev) — reverse proxy termination recommended for production
 - **TURN/STUN configuration** via `/api/ice-config` endpoint
 - **Origin allowlisting** for browser-facing WebSocket upgrades
-- **Multi-stage Docker build** with Rust backend and Vue.js frontend
+- **Multi-stage Docker build** with single Rust binary (WASM frontend built into the binary)
 
 ## Requirements
 
-- Rust toolchain with Cargo
+- Rust toolchain with Cargo (edition 2024)
+- `wasm32-unknown-unknown` target: `rustup target add wasm32-unknown-unknown`
+- `wasm-bindgen-cli` for WASM JS glue: `cargo install wasm-bindgen-cli`
 - A modern browser supporting:
   - `navigator.mediaDevices.getUserMedia`
   - `navigator.mediaDevices.getDisplayMedia` for screen sharing
@@ -52,8 +55,27 @@ Each browser establishes a WebRTC connection to the Rust server. The server forw
 
 ## Run
 
+### Development
+
 ```sh
-cargo run
+# Install WASM target (one-time)
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli
+
+# Build WASM frontend
+cargo build --release --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay.wasm
+
+# Run server (serves WASM at /)
+cargo run --features native
+```
+
+### Production Build
+
+```sh
+cargo build --release --features native --target wasm32-unknown-unknown
+# WASM artifacts in target/dx/garay/release/web/
+cargo run --features native --release
 ```
 
 The server binds to `0.0.0.0:3000`; open the app locally at:
@@ -65,7 +87,7 @@ http://127.0.0.1:3000
 The configured room peer limit defaults to 4. It can be changed for local testing, for example:
 
 ```sh
-MAX_PEERS_PER_ROOM=3 cargo run
+MAX_PEERS_PER_ROOM=3 cargo run --features native
 ```
 
 Open the app and enter a display name. Create a room to receive a host invite, or join with a room code or invite link. The host invite is copied without exposing the host credential; guest admission requests a short-lived ticket before opening the signaling socket. Open a second browser tab to join and test the two-participant media flow. The UI shows local and remote media, participant state, connection status, and meeting controls. Screen sharing, reconnect recovery, device selection, and chat are part of the current UI flow.
@@ -132,27 +154,20 @@ curl -s http://127.0.0.1:3000/api/ice-config
 
 ```sh
 cargo fmt --check
-cargo check
-cargo test
+cargo check --features native
+cargo check --target wasm32-unknown-unknown
+cargo test --features native
 ```
 
-The automated Rust tests cover room and message limits, signaling serialization, WebSocket membership events, offer/answer handling, renegotiation, RTP relay, late-join replay, and relay cleanup. The resource baselines are opt-in ignored tests; see `PROGRESS.md` for their methodology and recorded results.
+The automated Rust tests cover room and message limits, signaling serialization, WebSocket membership events, offer/answer handling, renegotiation, RTP relay, late-join replay, and relay cleanup.
 
 The **four-participant all-publishers acceptance test** is in `src/webrtc.rs` (`four_peer_all_publishers_acceptance`). Run it with:
 
 ```sh
-cargo test -- --ignored --exact webrtc::tests::four_peer_all_publishers_acceptance --nocapture
+cargo test --features native four_peer_all_publishers_acceptance -- --nocapture
 ```
 
-The Chromium browser suite covers three-participant audio/video delivery, roster and media-tile cleanup, layout and pin changes without interrupting RTP, keyboard controls, mobile-width layout, and independent audio/video permission failures. Install its dependencies and browser once, then run it with:
-
-```sh
-npm ci
-npx playwright install chromium
-npm run test:browser
-```
-
-The Playwright web server starts the application with `MAX_PEERS_PER_ROOM=3` for these local tests; the normal server default is 4.
+**Note**: Playwright browser tests are currently being updated for the Dioxus frontend. The previous Vue.js test suite (`frontend/`) has been removed. New Dioxus-compatible browser tests are a future work item.
 
 ## Architecture
 
@@ -171,24 +186,48 @@ Browser A                    Rust Axum / WebRTC relay                    Browser
 
 Each browser negotiates with its own server-side peer connection. The server routes signaling and forwards encoded RTP between room participants; it does not decode or transcode media.
 
+### Single Binary Structure
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      Single Binary (cargo run)                  │
+├─────────────────────────────────────────────────────────────────┤
+│  Axum Server                                                    │
+│  ├── REST API (/api/*)                                          │
+│  ├── WebSocket Signaling (/ws)                                  │
+│  ├── Metrics (/metrics)                                         │
+│  ├── Health/Ready/Live                                          │
+│  └── Static File Serving (Dioxus WASM + assets)                │
+│                                                                  │
+│  Dioxus WASM App (served at /)                                  │
+│  ├── EntryView (create/join room)                               │
+│  ├── MeetingView (video grid, controls, chat)                   │
+│  ├── Shared Types (SignalMessage, ParticipantState, etc.)       │
+│  └── WebRTC Logic (via web-sys RTCPeerConnection)               │
+└─────────────────────────────────────────────────────────────────┘
+```
+
 ### Rust modules
 
 - `src/main.rs`: Tokio application entrypoint; logging, metrics, graceful shutdown, TLS config loading
 - `src/config.rs`: Configuration management (TOML + `GARAY__` env vars), TLS cert loading/generation, TURN config
-- `src/app.rs`: Axum routes, shared state, room admission, WebSocket handling, membership notifications, cleanup, and static file serving
+- `src/app.rs`: Axum routes, shared state, room admission, WebSocket handling, membership notifications, cleanup, **Dioxus WASM static file serving**
 - `src/error_logging.rs`: Structured logging helpers with tracing and metrics integration
 - `src/metrics.rs`: Prometheus metrics recorder with counters, gauges, histograms
 - `src/signaling.rs`: Serde models for signaling messages, ICE candidates, chat, and participant state
+- `src/shared/types.rs`: **Shared types** used by both server and WASM client (`SignalMessage`, `ParticipantState`, `CandidateMessage`, `ChatMessage`, `RoomQuery`)
 - `src/webrtc.rs`: Server-side `webrtc` crate peer connections, SDP negotiation, RTP publication and relay (SFU), track cleanup, and resource-baseline acceptance tests
 
-### Frontend
+### Frontend (Dioxus WASM)
 
-- `frontend/`: Vue.js 3 + TypeScript + Vite single-page application
-  - Pinia for state management
-  - Vue Router for navigation (EntryView → MeetingView)
-  - Composables for WebSocket, WebRTC, media devices, speaker detection, reconnect
-  - Vitest for unit tests, Playwright for E2E tests
-  - Built to `../web/` and served as static files by the Rust binary
+- `src/ui/`: **Dioxus 0.6 + WASM** single-page application
+  - Dioxus signals for state management
+  - Dioxus Router for navigation (`/` → EntryView, `/meeting/:room` → MeetingView)
+  - Hooks for WebSocket, WebRTC, media devices, speaker detection, reconnect
+  - Components: EntryView, MeetingView, VideoGrid, VideoTile, ControlBar, RosterSidebar, ChatPanel
+  - Compiled to WASM via `cargo build --target wasm32-unknown-unknown`
+  - JS glue generated via `wasm-bindgen --target web`
+  - Served as static files by the Rust binary from `target/dx/garay/release/web/`
 
 ## Configuration
 
@@ -276,43 +315,6 @@ Microphone and camera controls appear in the meeting control bar. Roster labels 
 - The browser currently uses Google's public STUN server. TURN configuration is available via `/api/ice-config` but requires a deployed TURN server (e.g., coturn) for restrictive networks.
 - The Chromium suite covers participant media and controls, but full sprint acceptance for moderation, reconnect recovery, device selection, and screen sharing remains outstanding.
 - Browser automation environment has a `libsimdjson` version mismatch (node linked against .36, system has .37) requiring manual symlink fix.
-
-## Vue.js Frontend (Migration Complete - Day 3)
-
-A Vue.js frontend lives in `frontend/` with:
-- Vite build system with dev proxy to Rust backend
-- TypeScript + Vue 3 (Composition API)
-- Pinia for state management
-- Vue Router for SPA navigation
-- Composables for WebSocket, WebRTC, media devices, speaker detection, reconnect
-- Vitest for unit tests (163 tests), Playwright for E2E tests (8 tests)
-- Production build output served as static files by the Rust binary
-
-```sh
-cd frontend
-npm ci
-npm run dev      # Development server (proxies API/WS to localhost:3000)
-npm run build    # Production build to ../web/
-npm run test     # Unit tests (Vitest)
-npm run test:e2e # E2E tests (Playwright, requires Rust backend running)
-```
-
-### Development Workflow
-
-1. Start the Rust backend: `cargo run` (serves on `0.0.0.0:3000`)
-2. Start the Vue dev server: `cd frontend && npm run dev` (serves on `0.0.0.0:5173` with Vite proxy)
-3. Open `http://localhost:5173` in browser
-
-### Production Deployment
-
-The frontend is built into `../web/` and served directly by the Rust binary. The multi-stage Dockerfile handles both builds:
-
-```sh
-docker build -t garay .
-docker run -p 3000:3000 garay
-```
-
-Then open `http://localhost:3000`.
 
 ## Acknowledgements
 

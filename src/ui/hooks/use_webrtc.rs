@@ -10,8 +10,8 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    MediaStream, MediaStreamTrack, RtcConfiguration, RtcIceCandidate, RtcIceCandidateInit,
-    RtcIceServer, RtcPeerConnection, RtcPeerConnectionState, RtcRtpSender, RtcSessionDescription,
+    MediaStream, MediaStreamTrack, RtcConfiguration, RtcIceServer, RtcPeerConnection,
+    RtcSessionDescription,
 };
 
 use crate::shared::types::{CandidateMessage, SignalMessage};
@@ -67,8 +67,8 @@ pub struct WebRtcHandle {
 
 impl WebRtcHandle {
     pub fn init(&self) {
-        let mut meeting_state = self.meeting_state.clone();
-        let mut peer_connections = self.peer_connections.clone();
+        let meeting_state = self.meeting_state.clone();
+        let peer_connections = self.peer_connections.clone();
         let mut ice_config = self.ice_config.clone();
         let ws_handle = self.ws_handle.clone();
 
@@ -85,7 +85,7 @@ impl WebRtcHandle {
     }
 
     pub fn create_peer_connection(&self, peer_id: String) {
-        let mut meeting_state = self.meeting_state.clone();
+        let meeting_state = self.meeting_state.clone();
         let mut peer_connections = self.peer_connections.clone();
         let ice_config = self.ice_config.clone();
         let ws_handle = self.ws_handle.clone();
@@ -130,7 +130,7 @@ impl WebRtcHandle {
 
     pub fn toggle_mute(&self) {
         let meeting_state = self.meeting_state.clone();
-        let peer_connections = self.peer_connections.clone();
+        let _peer_connections = self.peer_connections.clone();
         let ws_handle = self.ws_handle.clone();
 
         spawn_local(async move {
@@ -352,7 +352,7 @@ fn parse_ice_servers(config: &serde_json::Value) -> Vec<RtcIceServer> {
 
     if let Some(ice_servers) = config.get("iceServers").and_then(|v| v.as_array()) {
         for server in ice_servers {
-            let mut ice_server = RtcIceServer::new();
+            let ice_server = RtcIceServer::new();
 
             if let Some(urls) = server.get("urls").and_then(|v| v.as_array()) {
                 let urls_array = Array::new();
@@ -382,7 +382,7 @@ fn parse_ice_servers(config: &serde_json::Value) -> Vec<RtcIceServer> {
 
     // Default STUN server if none configured
     if servers.is_empty() {
-        let mut ice_server = RtcIceServer::new();
+        let ice_server = RtcIceServer::new();
         let urls_array = Array::new();
         urls_array.push(&JsValue::from_str("stun:stun.l.google.com:19302"));
         ice_server.set_urls(&urls_array);
@@ -393,10 +393,10 @@ fn parse_ice_servers(config: &serde_json::Value) -> Vec<RtcIceServer> {
 }
 
 async fn create_peer_connection_internal(
-    peer_id: &str,
+    _peer_id: &str,
     ice_servers: &[RtcIceServer],
 ) -> Result<RtcPeerConnection, String> {
-    let mut config = RtcConfiguration::new();
+    let config = RtcConfiguration::new();
     let servers_array = Array::new();
     for server in ice_servers {
         servers_array.push(server);
@@ -472,8 +472,7 @@ async fn setup_peer_connection_handlers(
             let media_stream = stream.dyn_into::<MediaStream>().unwrap();
 
             // Update peer connection state with remote stream
-            if let Some(mut pc_state) = peer_connections_clone.write().get_mut(&peer_id_for_ontrack)
-            {
+            if let Some(pc_state) = peer_connections_clone.write().get_mut(&peer_id_for_ontrack) {
                 pc_state.remote_stream = Some(media_stream.clone());
             }
 
@@ -498,7 +497,7 @@ async fn setup_peer_connection_handlers(
         if let Some(pc) = pc_rc_clone2.borrow().as_ref() {
             let state = pc.connection_state();
             let state_str = format!("{:?}", state);
-            if let Some(mut pc_state) = peer_connections_clone.write().get_mut(&peer_id_for_state) {
+            if let Some(pc_state) = peer_connections_clone.write().get_mut(&peer_id_for_state) {
                 pc_state.connection_state = state_str.clone();
             }
 
@@ -521,10 +520,10 @@ async fn setup_peer_connection_handlers(
 }
 
 async fn setup_signal_handler(
-    meeting_state: MeetingState,
-    peer_connections: Signal<HashMap<String, PeerConnectionState>>,
-    ice_config: Signal<Vec<RtcIceServer>>,
-    ws_handle: WebSocketHandle,
+    _meeting_state: MeetingState,
+    _peer_connections: Signal<HashMap<String, PeerConnectionState>>,
+    _ice_config: Signal<Vec<RtcIceServer>>,
+    _ws_handle: WebSocketHandle,
 ) {
     // This would be called when we receive signals from the WebSocket
     // The actual handling is done in use_websocket's handle_message
@@ -557,7 +556,7 @@ async fn create_offer(
             let offer_desc = offer.dyn_into::<RtcSessionDescription>().unwrap();
 
             // Set local description using Reflect since method might not be directly exposed
-            let mut init = Object::new();
+            let init = Object::new();
             Reflect::set(&init, &"type".into(), &JsValue::from_str("offer")).unwrap();
             let sdp = offer_desc.sdp();
             Reflect::set(&init, &"sdp".into(), &JsValue::from_str(&sdp)).unwrap();
@@ -616,7 +615,7 @@ async fn handle_offer(
             }
 
             // Set remote description using Reflect
-            let mut offer_init = Object::new();
+            let offer_init = Object::new();
             Reflect::set(&offer_init, &"type".into(), &JsValue::from_str("offer")).unwrap();
             Reflect::set(&offer_init, &"sdp".into(), &JsValue::from_str(sdp)).unwrap();
 
@@ -632,7 +631,7 @@ async fn handle_offer(
             let answer_desc = answer.dyn_into::<RtcSessionDescription>().unwrap();
 
             // Set local description using Reflect
-            let mut answer_init = Object::new();
+            let answer_init = Object::new();
             Reflect::set(&answer_init, &"type".into(), &JsValue::from_str("answer")).unwrap();
             let answer_sdp = answer_desc.sdp();
             Reflect::set(&answer_init, &"sdp".into(), &JsValue::from_str(&answer_sdp)).unwrap();
@@ -676,7 +675,7 @@ async fn handle_answer(
 ) {
     if let Some(pc_state) = peer_connections.read().get(peer_id) {
         if let Some(pc) = pc_state.pc.borrow().as_ref() {
-            let mut answer_init = Object::new();
+            let answer_init = Object::new();
             Reflect::set(&answer_init, &"type".into(), &JsValue::from_str("answer")).unwrap();
             Reflect::set(&answer_init, &"sdp".into(), &JsValue::from_str(sdp)).unwrap();
 
@@ -696,7 +695,7 @@ async fn handle_candidate(
 ) {
     if let Some(pc_state) = peer_connections.read().get(peer_id) {
         if let Some(pc) = pc_state.pc.borrow().as_ref() {
-            let mut ice_candidate_init = web_sys::RtcIceCandidateInit::new(&candidate.candidate);
+            let ice_candidate_init = web_sys::RtcIceCandidateInit::new(&candidate.candidate);
             if let Some(sdp_mid) = &candidate.sdp_mid {
                 ice_candidate_init.set_sdp_mid(Some(sdp_mid));
             }
@@ -722,7 +721,7 @@ async fn start_screen_share(
     let media_devices = navigator.media_devices().unwrap();
 
     // Get display media
-    let mut constraints = web_sys::MediaStreamConstraints::new();
+    let constraints = web_sys::MediaStreamConstraints::new();
     constraints.set_video(&JsValue::from(true));
     constraints.set_audio(&JsValue::from(true));
 
@@ -792,7 +791,7 @@ async fn stop_screen_share(
     let navigator = window.navigator();
     let media_devices = navigator.media_devices().unwrap();
 
-    let mut constraints = web_sys::MediaStreamConstraints::new();
+    let constraints = web_sys::MediaStreamConstraints::new();
     constraints.set_video(&JsValue::from(true));
     constraints.set_audio(&JsValue::from(true));
 

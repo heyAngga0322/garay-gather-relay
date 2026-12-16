@@ -2,7 +2,6 @@
 //!
 //! This is the entry point for the Dioxus WebAssembly application.
 
-use dioxus::prelude::*;
 use garay::ui::App;
 
 fn main() {

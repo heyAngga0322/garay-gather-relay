@@ -1,7 +1,5 @@
 //! Media State
 
-use dioxus::prelude::*;
-
 #[derive(Clone, Default)]
 pub struct MediaState {
     pub local_stream: Option<()>, // Placeholder for MediaStream

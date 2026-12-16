@@ -631,7 +631,7 @@ impl AppState {
     async fn next_room_id(&self) -> Result<String, String> {
         const CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let mut bytes = [0u8; 12];
-        rand::thread_rng().fill_bytes(&mut bytes);
+        rand::rng().fill_bytes(&mut bytes);
         let mut room = String::with_capacity(12);
         for value in bytes {
             let idx = (value as usize) % CHARSET.len();
@@ -642,7 +642,7 @@ impl AppState {
 
     async fn make_ticket(&self, room_id: &str, role: &str) -> Result<String, String> {
         let mut bytes = [0u8; 18];
-        rand::thread_rng().fill_bytes(&mut bytes);
+        rand::rng().fill_bytes(&mut bytes);
         let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
         let mut nonce = String::with_capacity(18);
         for value in bytes {
@@ -1682,7 +1682,7 @@ async fn handle_socket(
     peer_id.push_str("peer-");
     let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut bytes = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     for value in bytes {
         let idx = (value as usize) % alphabet.len();
         peer_id.push(alphabet[idx] as char);

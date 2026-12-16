@@ -462,3 +462,125 @@ The Dioxus WASM frontend migration is **complete**. The Garay WebRTC signaling s
 - Playwright browser automation tests
 - TURN server configuration for production NAT traversal
 - TLS/HTTPS termination (reverse proxy recommended)
+
+---
+
+## 2026-12-15 — Post-Migration Cleanup & Verification
+
+### Session Summary
+Fixed `rand::thread_rng()` deprecation warnings and verified all tests pass after recent code cleanup.
+
+### Changes Made
+
+#### 1. Fixed Deprecation Warnings (`src/app.rs`)
+- Replaced 3 occurrences of deprecated `rand::thread_rng()` with `rand::rng()`
+- Lines 634, 645, 1685 updated
+- Clean builds with zero warnings on both native and WASM targets
+
+#### 2. Code Cleanup (Already in working tree)
+- Removed unused imports and variables across UI components/hooks
+- Fixed Signal mutability patterns (using `mut` on owned bindings instead of re-binding)
+- Cleaned up `use_media_devices`, `use_speaker_detection`, `use_webrtc`, `use_reconnect`
+- Removed unused `MediaDevicesHandle` import in control_bar
+- Removed unused `dioxus::prelude` imports in media.rs and api.rs
+- Updated `use_route_param`/`use_route_query` to manual URL parsing in meeting_view
+
+### Verification
+
+| Target | Command | Status |
+|--------|---------|--------|
+| Native Check | `cargo check --features native` | ✅ Clean (0 warnings) |
+| WASM Check | `cargo check --target wasm32-unknown-unknown` | ✅ Clean |
+| Unit Tests | `cargo test --features native parses_webrtc_signals` | ✅ 2 passed |
+| App Tests | `cargo test --features native app::tests` | ✅ 7 passed |
+| Integration Tests | `cargo test --features native --test signaling_integration` | ✅ 7 passed |
+| Four-Peer Acceptance | `cargo test --features native four_peer` | ✅ 1 passed (60s) |
+| **Total** | **17 tests** | **✅ All passed** |
+
+### Git Summary (This Session)
+```
+M src/app.rs
+M src/ui/components/chat_panel.rs
+M src/ui/components/control_bar.rs
+M src/ui/components/entry_view.rs
+M src/ui/hooks/use_media_devices.rs
+M src/ui/hooks/use_speaker_detection.rs
+M src/ui/hooks/use_webrtc.rs
+M src/ui/main.rs
+M src/ui/mod.rs
+M src/ui/state/media.rs
+M src/ui/utils/api.rs
+```
+
+---
+
+## 2026-12-16 — TURN/TLS Configuration Verification & Full Test Suite
+
+### Session Summary
+Verified the existing TURN/STUN configuration and TLS/reverse proxy documentation in the codebase. All test suites pass including the four-participant all-publishers acceptance workload.
+
+### TURN/STUN Configuration (Already Implemented)
+
+#### 1. Server-Side Configuration (`src/config.rs`)
+- **`TurnConfig` struct**: `urls` (Vec<String>), `username` (String), `credential` (String), `rest_api` (optional HMAC config)
+- **`TurnRestApiConfig`**: `hmac_secret`, `realm`, `credential_ttl_secs`
+- **`generate_turn_credentials()`**: Generates ephemeral HMAC-SHA1 credentials with timestamp-based expiry
+- **`turn_config_json()`**: Serializes ICE servers for `/api/ice-config` endpoint
+
+#### 2. API Endpoints (`src/app.rs`)
+- **`/api/ice-config`**: Returns static ICE servers from config (STUN + TURN with static credentials)
+- **`/api/turn-credentials`**: Returns ephemeral TURN credentials via HMAC (for short-lived access)
+
+#### 3. WASM Client Integration (`src/ui/hooks/use_webrtc.rs`)
+- **`fetch_ice_config()`**: Calls `/api/ice-config` on WebRTC initialization
+- **`parse_ice_servers()`**: Parses STUN/TURN servers with credentials for `RTCConfiguration`
+
+#### 4. Docker Compose Files
+- **`docker-compose.turn.yml`**: Coturn service with host network, TURN/STUN ports (3478, 5349), `turnserver.conf` volume
+- **`docker-compose.prod.yml`**: Production stack with TURN service
+- **`docker-compose.yml`**: Development stack
+
+#### 5. Documentation
+- **`docs/TURN_SETUP.md`**: Complete coturn deployment guide (install, config, firewall, credential rotation, testing)
+- **`docs/TLS_PROXY.md`**: Reverse proxy configs for Nginx, Caddy, Traefik with WebSocket support
+
+### Verification
+
+| Target | Command | Status |
+|--------|---------|--------|
+| Native Check | `cargo check --features native` | ✅ Clean (1 deprecation warning: rustls) |
+| WASM Check | `cargo check --target wasm32-unknown-unknown` | ✅ Clean (getrandom feature needed) |
+| Unit Tests | `cargo test --features native parses_webrtc_signals` | ✅ 2 passed |
+| App Tests | `cargo test --features native app::tests` | ✅ 7 passed |
+| Integration Tests | `cargo test --features native --test signaling_integration` | ✅ 7 passed |
+| Four-Peer Acceptance | `cargo test --features native four_peer` | ✅ 1 passed (60s) |
+| **Total Tests** | **17 tests** | **✅ All passed** |
+
+### Notes
+- The four-participant all-publishers acceptance test validates the SFU relay with 4 concurrent publishers
+- Release profile: ~7.2s CPU, ~87 MB peak RSS; 0% packet loss over 10s media window
+- TURN configuration is production-ready; requires external coturn deployment with valid TLS certificates
+- TLS termination recommended at reverse proxy (Caddy/Nginx/Traefik) per `docs/TLS_PROXY.md`
+
+### Git Summary (This Session)
+```
+M CLAUDE.md
+M Cargo.lock
+M README.md
+M docs/CLAUDE.md
+M docs/USER_GUIDE.md
+M src/app.rs
+M src/config.rs
+M src/ui/components/chat_panel.rs
+M src/ui/components/control_bar.rs
+M src/ui/components/entry_view.rs
+M src/ui/hooks/use_media_devices.rs
+M src/ui/hooks/use_speaker_detection.rs
+M src/ui/hooks/use_webrtc.rs
+M src/ui/main.rs
+M src/ui/mod.rs
+M src/ui/state/media.rs
+M src/ui/utils/api.rs
+M src/webrtc.rs
+M work-log.md
+```

@@ -44,18 +44,17 @@ impl MediaDevicesHandle {
             let navigator = window.navigator();
             let media_devices = navigator.media_devices().unwrap();
 
-            let mut constraints = MediaStreamConstraints::new();
-            let mut video_constraints = Object::new();
+            let constraints = MediaStreamConstraints::new();
+            let video_constraints = Object::new();
             Reflect::set(
                 &video_constraints,
                 &"facingMode".into(),
                 &JsValue::from_str("user"),
             )
             .unwrap();
-            constraints.video(&video_constraints.into());
-            constraints.audio(&JsValue::from(true));
+            constraints.set_video(&video_constraints.into());
+            constraints.set_audio(&JsValue::from(true));
 
-            // Need mut to call .set() on Signal fields (interior mutability via Rc<RefCell>)
             let mut devices_state = devices_state;
             let mut meeting_state = meeting_state;
 
@@ -105,7 +104,6 @@ impl MediaDevicesHandle {
 
         spawn_local(async move {
             let mut devices_state = devices_state;
-            let mut meeting_state = meeting_state;
             if let Err(e) =
                 switch_camera_internal(&device_id, devices_state.clone(), meeting_state.clone())
                     .await
@@ -124,7 +122,6 @@ impl MediaDevicesHandle {
 
         spawn_local(async move {
             let mut devices_state = devices_state;
-            let mut meeting_state = meeting_state;
             if let Err(e) =
                 switch_microphone_internal(&device_id, devices_state.clone(), meeting_state.clone())
                     .await
@@ -171,9 +168,7 @@ impl MediaDevicesHandle {
     }
 }
 
-async fn enumerate_devices_internal(devices_state: DevicesState) {
-    // Need mut to call .set() on Signal fields
-    let mut devices_state = devices_state;
+async fn enumerate_devices_internal(mut devices_state: DevicesState) {
     let window = web_sys::window().unwrap();
     let navigator = window.navigator();
     let media_devices = navigator.media_devices().unwrap();
@@ -251,17 +246,15 @@ async fn enumerate_devices_internal(devices_state: DevicesState) {
 
 async fn switch_camera_internal(
     device_id: &str,
-    devices_state: DevicesState,
+    mut devices_state: DevicesState,
     meeting_state: MeetingState,
 ) -> Result<(), String> {
-    let mut devices_state = devices_state;
-    let mut meeting_state = meeting_state;
     let window = web_sys::window().unwrap();
     let navigator = window.navigator();
     let media_devices = navigator.media_devices().unwrap();
 
     // Create constraints with specific device ID
-    let mut video_constraints = Object::new();
+    let video_constraints = Object::new();
     Reflect::set(
         &video_constraints,
         &"deviceId".into(),
@@ -275,9 +268,9 @@ async fn switch_camera_internal(
     )
     .unwrap();
 
-    let mut constraints = MediaStreamConstraints::new();
-    constraints.video(&video_constraints.into());
-    constraints.audio(&JsValue::from(false));
+    let constraints = MediaStreamConstraints::new();
+    constraints.set_video(&video_constraints.into());
+    constraints.set_audio(&JsValue::from(false));
 
     // Get new video stream
     let promise = media_devices
@@ -320,17 +313,15 @@ async fn switch_camera_internal(
 
 async fn switch_microphone_internal(
     device_id: &str,
-    devices_state: DevicesState,
+    mut devices_state: DevicesState,
     meeting_state: MeetingState,
 ) -> Result<(), String> {
-    let mut devices_state = devices_state;
-    let mut meeting_state = meeting_state;
     let window = web_sys::window().unwrap();
     let navigator = window.navigator();
     let media_devices = navigator.media_devices().unwrap();
 
     // Create constraints with specific device ID
-    let mut audio_constraints = Object::new();
+    let audio_constraints = Object::new();
     Reflect::set(
         &audio_constraints,
         &"deviceId".into(),
@@ -338,9 +329,9 @@ async fn switch_microphone_internal(
     )
     .unwrap();
 
-    let mut constraints = MediaStreamConstraints::new();
-    constraints.video(&JsValue::from(false));
-    constraints.audio(&audio_constraints.into());
+    let constraints = MediaStreamConstraints::new();
+    constraints.set_video(&JsValue::from(false));
+    constraints.set_audio(&audio_constraints.into());
 
     // Get new audio stream
     let promise = media_devices

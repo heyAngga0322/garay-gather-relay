@@ -1,0 +1,87 @@
+# Caddyfile - Reverse proxy with automatic HTTPS for Garay
+# Usage: Place in project root, Caddy will auto-provision TLS via Let's Encrypt
+#
+# Replace meet.example.com with your domain
+# For local testing with self-signed: use `localhost` and run `mkcert -install && mkcert localhost`
+
+{
+    # Email for Let's Encrypt registration (optional but recommended)
+    # email admin@example.com
+
+    # Staging for testing (remove for production)
+    # acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
+}
+
+meet.example.com {
+    # Reverse proxy to Garay container
+    reverse_proxy garay:3000 {
+        # WebSocket support
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+
+        # Timeouts for WebSocket
+        transport http {
+            read_timeout 3600s
+            write_timeout 3600s
+        }
+    }
+
+    # Health check endpoint (no auth)
+    @health path /health /ready /live
+    handle @health {
+        reverse_proxy garay:3000
+    }
+
+    # Metrics endpoint (restrict in production)
+    @metrics path /metrics
+    handle @metrics {
+        # Optional: add basic auth or IP restriction
+        # basicauth {
+        #     admin $2a$14$...
+        # }
+        reverse_proxy garay:3000
+    }
+
+    # WebSocket endpoint
+    @websocket path /ws
+    handle @websocket {
+        reverse_proxy garay:3000
+    }
+
+    # API endpoints
+    @api path /api/*
+    handle @api {
+        reverse_proxy garay:3000
+    }
+
+    # Static assets (served by Garay, but can be cached)
+    @assets path /assets/*
+    handle @assets {
+        reverse_proxy garay:3000
+        header Cache-Control "public, max-age=31536000, immutable"
+    }
+
+    # Root and SPA fallback
+    handle {
+        reverse_proxy garay:3000
+    }
+
+    # Logging
+    log {
+        output stdout
+        format json
+    }
+}
+
+# Local development with self-signed cert (mkcert)
+# localhost {
+#     reverse_proxy garay:3000 {
+#         header_up Host {host}
+#         header_up X-Real-IP {remote_host}
+#         header_up X-Forwarded-For {remote_host}
+#         header_up X-Forwarded-Proto {scheme}
+#     }
+#     tls internal
+# }

@@ -75,7 +75,7 @@ async fn detect_speakers(
     meeting_state: MeetingState,
     mut active_speaker: Signal<Option<String>>,
     mut speaker_volumes: Signal<std::collections::HashMap<String, f32>>,
-    mut is_detecting: Signal<bool>,
+    is_detecting: Signal<bool>,
 ) {
     // Create AudioContext
     let audio_context = match AudioContext::new() {
