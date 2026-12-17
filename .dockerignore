@@ -54,3 +54,7 @@ lcov.info
 
 # Exclude benchmarks
 benches/
+
+
+error_report.txt
+execute.sh

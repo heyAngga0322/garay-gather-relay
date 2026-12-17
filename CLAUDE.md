@@ -1,5 +1,9 @@
 # CLAUDE.md
 
+## Agent Workflow Rules
+
+**Every agent must update `work-log.md` after working on this application.** Record what was done, what changed, and any relevant findings. Write the latest update on top.
+
 ## Project Overview
 
 `Garay` (Gather Relay) is a Rust WebRTC meeting prototype that now includes a guest-meeting flow, room admission, role-aware moderation, and browser-based media negotiation. The project is designed as a small-group meeting app rather than a simple signaling demo.
@@ -48,19 +52,19 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli
 
 # Build WASM frontend
-cargo build --release --target wasm32-unknown-unknown
-wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay.wasm
+cargo build --release --target wasm32-unknown-unknown --features wasm
+wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay-wasm.wasm
 
 # Run server (serves WASM at /)
-cargo run --features native
+cargo run --features native --bin garay
 ```
 
 ### Production Build
 
 ```sh
-cargo build --release --features native --target wasm32-unknown-unknown
-wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay.wasm
-cargo run --features native --release
+cargo build --release --features native,wasm --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay-wasm.wasm
+cargo run --features native --release --bin garay
 ```
 
 ### Verification

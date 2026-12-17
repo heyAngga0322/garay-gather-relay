@@ -15,7 +15,7 @@ required-features = ["native"]
 [[bin]]
 name = "garay-wasm"
 path = "src/ui/main.rs"
-required-features = []
+required-features = ["wasm"]
 
 # Common dependencies (always included)
 [dependencies]
@@ -66,7 +66,7 @@ web-sys = { version = "0.3", features = [
     "RtcSdpType", "RtcRtpTransceiverInit", "RtcRtpTransceiverDirection",
 ] }
 x509-parser = "0.16"
-getrandom = { version = "0.2", features = [] }
+getrandom = { version = "0.3", features = [] }
 gloo-net = { version = "0.2", features = ["websocket"] }
 gloo-timers = { version = "0.2", features = ["futures"] }
 
@@ -101,7 +101,7 @@ native = [
     "tower-http",
     "webrtc",
 ]
-wasm = ["getrandom/js"]
+wasm = ["getrandom/wasm_js"]
 
 [dev-dependencies]
 libc = "0.2"

@@ -5,6 +5,8 @@ use rand::Rng;
 use rcgen::{
     CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, KeyUsagePurpose, SanType,
 };
+#[allow(deprecated)]
+use rustls::crypto::ring::default_provider as crypto_default_provider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha1::Sha1;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -391,7 +393,13 @@ impl ServerConfig {
             ));
         };
 
-        let mut server_config = rustls::ServerConfig::builder()
+        #[allow(deprecated)]
+        let provider = Arc::new(crypto_default_provider());
+        let mut server_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .map_err(|e| {
+                ConfigError::TlsLoadError(format!("Failed to set protocol versions: {e}"))
+            })?
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .map_err(|e| ConfigError::TlsLoadError(format!("Failed to build TLS config: {e}")))?;

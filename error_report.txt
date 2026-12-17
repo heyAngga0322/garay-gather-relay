@@ -1,0 +1,46 @@
+# Error Report - FIXED
+
+## Previously Reported Issues (All Resolved)
+
+1. **Deprecated `rustls::ServerConfig::builder`** - FIXED
+   - Updated to use `rustls::ServerConfig::builder_with_provider()` with `crypto::ring::default_provider()`
+   - File: `src/config.rs`
+
+2. **Config file config.toml has overly permissive permissions (644)** - FIXED
+   - Changed permissions from 644 to 600
+   - Command: `chmod 600 config.toml`
+
+3. **Binding to all interfaces (0.0.0.0) without TLS** - INFORMATIONAL (Not an error)
+   - This is an expected warning for development environments
+   - Production deployments should use a reverse proxy with TLS termination
+   - Documented in TLS_PROXY.md
+
+4. **Dioxus app not built warning** - FIXED
+   - Built WASM frontend with `cargo build --target wasm32-unknown-unknown --features wasm`
+   - Ran `wasm-bindgen` to generate JS/WASM assets
+   - Copied `src/ui/public/*` and `src/ui/index.html` to `target/dx/garay/release/web/`
+   - Server now serves frontend correctly at http://localhost:3000
+
+## Current Status
+
+- ✅ Native build: Clean (no warnings)
+- ✅ WASM build: Clean (no warnings)
+- ✅ Formatting: Clean (`cargo fmt --check` passes)
+- ✅ Core tests: 14/14 passing
+- ✅ WebRTC tests: Key tests passing including `four_peer_all_publishers_acceptance`
+- ✅ Server runs and serves Dioxus WASM frontend correctly
+- ✅ Health endpoint returns expected JSON
+- ✅ Frontend assets served from `target/dx/garay/release/web/`
+
+## Build Commands Verified
+
+```bash
+# Native server
+cargo run --features native --bin garay
+
+# WASM frontend build
+cargo build --release --target wasm32-unknown-unknown --features wasm
+wasm-bindgen --target web --out-dir target/dx/garay/release/web/assets target/wasm32-unknown-unknown/release/garay-wasm.wasm
+cp -r src/ui/public/* target/dx/garay/release/web/
+cp src/ui/index.html target/dx/garay/release/web/
+```

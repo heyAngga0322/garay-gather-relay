@@ -1,0 +1,2 @@
+- menjalankan aplikasi dengan satu perintah belum terlaksana
+- dokumentasi untuk menjalankan aplikasi, belum jelas.
